@@ -1,0 +1,25 @@
+{
+  "name": "memory-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Persistent memory service for AI agents: Postgres + pgvector, hybrid search, background embedding jobs, REST + MCP, TypeScript SDK.",
+  "workspaces": ["packages/sdk", "packages/server"],
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "npm run build -w @memory/sdk && npm run build -w @memory/server",
+    "typecheck": "tsc -p packages/sdk --noEmit && tsc -p packages/server --noEmit",
+    "test": "vitest run",
+    "dev:api": "npm run dev:api -w @memory/server",
+    "dev:worker": "npm run dev:worker -w @memory/server",
+    "migrate": "npm run cli -w @memory/server -- migrate",
+    "create-key": "npm run cli -w @memory/server -- create-key"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/pg": "^8.15.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0",
+    "vitest": "^5.1.2"
+  }
+}
