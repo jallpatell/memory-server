@@ -1,0 +1,316 @@
+[
+  {
+    "question_id": "lme-ssu-1",
+    "question_type": "single-session-user",
+    "question": "What breed is the user's golden retriever named?",
+    "question_date": "2026-06-15T10:00:00Z",
+    "answer": "Maple",
+    "answer_session_ids": ["s-ssu-1"],
+    "haystack_session_ids": ["s-ssu-1", "s-distractor-1"],
+    "haystack_dates": ["2026-04-10T09:00:00Z", "2026-04-12T14:00:00Z"],
+    "haystack_sessions": [
+      [
+        { "role": "user", "content": "I adopted a golden retriever puppy named Maple last weekend.", "has_answer": true },
+        { "role": "assistant", "content": "Congratulations on adopting Maple! Golden retrievers are wonderful companions." }
+      ],
+      [
+        { "role": "user", "content": "Can you recommend a compact mechanical keyboard for coding?", "has_answer": false },
+        { "role": "assistant", "content": "Consider a 75% hot-swappable mechanical keyboard with tactile switches." }
+      ]
+    ]
+  },
+  {
+    "question_id": "lme-ssu-2",
+    "question_type": "single-session-user",
+    "question": "Which marathon did the user register to run in October?",
+    "question_date": "2026-06-15T10:00:00Z",
+    "answer": "Chicago Marathon",
+    "answer_session_ids": ["s-ssu-2"],
+    "haystack_session_ids": ["s-ssu-2", "s-distractor-2"],
+    "haystack_dates": ["2026-05-01T08:30:00Z", "2026-05-04T11:00:00Z"],
+    "haystack_sessions": [
+      [
+        { "role": "user", "content": "I finally got accepted and registered to run the Chicago Marathon in October.", "has_answer": true },
+        { "role": "assistant", "content": "Awesome milestone! Let me know if you want a 16-week training plan." }
+      ],
+      [
+        { "role": "user", "content": "What is the boiling point of water at high altitude?" },
+        { "role": "assistant", "content": "At 2,000 meters, water boils around 93.4 degrees Celsius." }
+      ]
+    ]
+  },
+  {
+    "question_id": "lme-ssa-1",
+    "question_type": "single-session-assistant",
+    "question": "What Postgres index type did the assistant recommend for full-text search?",
+    "question_date": "2026-06-15T10:00:00Z",
+    "answer": "GIN index",
+    "answer_session_ids": ["s-ssa-1"],
+    "haystack_session_ids": ["s-ssa-1", "s-distractor-3"],
+    "haystack_dates": ["2026-05-08T15:00:00Z", "2026-05-09T12:00:00Z"],
+    "haystack_sessions": [
+      [
+        { "role": "user", "content": "Which Postgres index should I create on my tsvector column?" },
+        { "role": "assistant", "content": "Create a GIN index on the tsvector column for fast full-text search queries.", "has_answer": true }
+      ],
+      [
+        { "role": "user", "content": "How do I roast Brussels sprouts?" },
+        { "role": "assistant", "content": "Toss them with olive oil and roast at 220C for 22 minutes." }
+      ]
+    ]
+  },
+  {
+    "question_id": "lme-ssa-2",
+    "question_type": "single-session-assistant",
+    "question": "What timeout value in seconds did the assistant suggest for webhook retries?",
+    "question_date": "2026-06-15T10:00:00Z",
+    "answer": "30 seconds",
+    "answer_session_ids": ["s-ssa-2"],
+    "haystack_session_ids": ["s-ssa-2", "s-distractor-4"],
+    "haystack_dates": ["2026-05-11T09:15:00Z", "2026-05-12T10:00:00Z"],
+    "haystack_sessions": [
+      [
+        { "role": "user", "content": "What HTTP timeout should our webhook worker enforce?" },
+        { "role": "assistant", "content": "Set a 30 seconds timeout per delivery attempt with exponential backoff.", "has_answer": true }
+      ],
+      [
+        { "role": "user", "content": "Give me a quick regex for UUID v4." },
+        { "role": "assistant", "content": "Use /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i." }
+      ]
+    ]
+  },
+  {
+    "question_id": "lme-ssp-1",
+    "question_type": "single-session-preference",
+    "question": "What dietary restriction does the user follow when ordering dinner?",
+    "question_date": "2026-06-15T10:00:00Z",
+    "answer": "strictly vegetarian and no peanuts",
+    "answer_session_ids": ["s-ssp-1"],
+    "haystack_session_ids": ["s-ssp-1", "s-distractor-5"],
+    "haystack_dates": ["2026-04-20T18:00:00Z", "2026-04-21T10:00:00Z"],
+    "haystack_sessions": [
+      [
+        { "role": "user", "content": "For dinner recommendations, remember I am strictly vegetarian and allergic to peanuts so no peanuts.", "has_answer": true },
+        { "role": "assistant", "content": "Noted: strictly vegetarian meals with zero peanuts." }
+      ],
+      [
+        { "role": "user", "content": "Remind me to water the balcony herbs tomorrow." },
+        { "role": "assistant", "content": "Reminder noted for your balcony herbs." }
+      ]
+    ]
+  },
+  {
+    "question_id": "lme-ssp-2",
+    "question_type": "single-session-preference",
+    "question": "Which programming language and testing framework does the user prefer for backend services?",
+    "question_date": "2026-06-15T10:00:00Z",
+    "answer": "TypeScript with Vitest",
+    "answer_session_ids": ["s-ssp-2"],
+    "haystack_session_ids": ["s-ssp-2", "s-distractor-6"],
+    "haystack_dates": ["2026-04-25T16:00:00Z", "2026-04-26T10:00:00Z"],
+    "haystack_sessions": [
+      [
+        { "role": "user", "content": "I prefer writing backend services in TypeScript with Vitest for all unit tests.", "has_answer": true },
+        { "role": "assistant", "content": "Got it, TypeScript and Vitest will be the default." }
+      ],
+      [
+        { "role": "user", "content": "What is the capital of Norway?" },
+        { "role": "assistant", "content": "The capital of Norway is Oslo." }
+      ]
+    ]
+  },
+  {
+    "question_id": "lme-ku-1",
+    "question_type": "knowledge-update",
+    "question": "Where does the user currently live?",
+    "question_date": "2026-06-15T10:00:00Z",
+    "answer": "Austin",
+    "answer_session_ids": ["s-ku-1b"],
+    "haystack_session_ids": ["s-ku-1a", "s-ku-1b"],
+    "haystack_dates": ["2026-01-10T10:00:00Z", "2026-05-20T10:00:00Z"],
+    "haystack_sessions": [
+      [
+        { "role": "user", "content": "I live in Seattle near Capitol Hill and work remotely." },
+        { "role": "assistant", "content": "Seattle is a great tech hub." }
+      ],
+      [
+        { "role": "user", "content": "Update: I relocated and now live in Austin Texas.", "has_answer": true },
+        { "role": "assistant", "content": "Welcome to Austin!" }
+      ]
+    ]
+  },
+  {
+    "question_id": "lme-ku-2",
+    "question_type": "knowledge-update",
+    "question": "What is the user's current daily coffee order?",
+    "question_date": "2026-06-15T10:00:00Z",
+    "answer": "oat milk cortado",
+    "answer_session_ids": ["s-ku-2b"],
+    "haystack_session_ids": ["s-ku-2a", "s-ku-2b"],
+    "haystack_dates": ["2026-02-02T08:00:00Z", "2026-05-28T08:00:00Z"],
+    "haystack_sessions": [
+      [
+        { "role": "user", "content": "My daily coffee order every morning is an iced Americano." },
+        { "role": "assistant", "content": "Classic choice." }
+      ],
+      [
+        { "role": "user", "content": "I switched my daily coffee order to an oat milk cortado this month.", "has_answer": true },
+        { "role": "assistant", "content": "Oat milk cortados are delicious." }
+      ]
+    ]
+  },
+  {
+    "question_id": "lme-ku-3",
+    "question_type": "knowledge-update",
+    "question": "Which cloud provider hosts the user's production cluster now?",
+    "question_date": "2026-06-15T10:00:00Z",
+    "answer": "Google Cloud",
+    "answer_session_ids": ["s-ku-3b"],
+    "haystack_session_ids": ["s-ku-3a", "s-ku-3b"],
+    "haystack_dates": ["2026-01-18T11:00:00Z", "2026-06-02T11:00:00Z"],
+    "haystack_sessions": [
+      [
+        { "role": "user", "content": "Our production cluster runs on AWS EKS." },
+        { "role": "assistant", "content": "Noted that you use AWS EKS." }
+      ],
+      [
+        { "role": "user", "content": "We finished migrating our production cluster off AWS and now host it on Google Cloud GKE.", "has_answer": true },
+        { "role": "assistant", "content": "Congrats on completing the migration to Google Cloud." }
+      ]
+    ]
+  },
+  {
+    "question_id": "lme-tr-1",
+    "question_type": "temporal-reasoning",
+    "question": "On what date did the user renew their passport?",
+    "question_date": "2026-06-15T10:00:00Z",
+    "answer": "2026-03-14",
+    "answer_session_ids": ["s-tr-1"],
+    "haystack_session_ids": ["s-tr-1", "s-tr-1b"],
+    "haystack_dates": ["2026-03-14T14:00:00Z", "2026-04-01T14:00:00Z"],
+    "haystack_sessions": [
+      [
+        { "role": "user", "content": "I renewed my passport today on 2026-03-14 at the downtown office.", "has_answer": true },
+        { "role": "assistant", "content": "Great, glad your passport renewal went smoothly." }
+      ],
+      [
+        { "role": "user", "content": "I booked flights for Kyoto for November." },
+        { "role": "assistant", "content": "Kyoto in November has beautiful autumn foliage." }
+      ]
+    ]
+  },
+  {
+    "question_id": "lme-tr-2",
+    "question_type": "temporal-reasoning",
+    "question": "Which project did the user launch first: Beacon or Atlas?",
+    "question_date": "2026-06-15T10:00:00Z",
+    "answer": "Beacon",
+    "answer_session_ids": ["s-tr-2a", "s-tr-2b"],
+    "haystack_session_ids": ["s-tr-2a", "s-tr-2b"],
+    "haystack_dates": ["2026-02-10T10:00:00Z", "2026-05-15T10:00:00Z"],
+    "haystack_sessions": [
+      [
+        { "role": "user", "content": "We launched Project Beacon on 2026-02-10 before starting Atlas.", "has_answer": true },
+        { "role": "assistant", "content": "Congrats on launching Beacon first." }
+      ],
+      [
+        { "role": "user", "content": "Project Atlas launched on 2026-05-15.", "has_answer": true },
+        { "role": "assistant", "content": "Great job shipping Atlas!" }
+      ]
+    ]
+  },
+  {
+    "question_id": "lme-tr-3",
+    "question_type": "temporal-reasoning",
+    "question": "In which city did the user live during 2024 before moving?",
+    "question_date": "2026-06-15T10:00:00Z",
+    "answer": "Denver",
+    "answer_session_ids": ["s-tr-3a"],
+    "haystack_session_ids": ["s-tr-3a", "s-tr-3b"],
+    "haystack_dates": ["2024-08-01T10:00:00Z", "2026-01-20T10:00:00Z"],
+    "haystack_sessions": [
+      [
+        { "role": "user", "content": "During 2024 I lived in Denver and hiked every weekend.", "has_answer": true },
+        { "role": "assistant", "content": "Denver is awesome for weekend hikes." }
+      ],
+      [
+        { "role": "user", "content": "In 2026 I moved to Boston for my new team." },
+        { "role": "assistant", "content": "Hope you enjoy Boston." }
+      ]
+    ]
+  },
+  {
+    "question_id": "lme-ms-1",
+    "question_type": "multi-session",
+    "question": "What are the names of both of the user's siblings mentioned across sessions?",
+    "question_date": "2026-06-15T10:00:00Z",
+    "answer": "Elena and Marcus",
+    "answer_session_ids": ["s-ms-1a", "s-ms-1b"],
+    "haystack_session_ids": ["s-ms-1a", "s-ms-1b"],
+    "haystack_dates": ["2026-03-01T10:00:00Z", "2026-04-15T10:00:00Z"],
+    "haystack_sessions": [
+      [
+        { "role": "user", "content": "My sister Elena is visiting me next week for her art gallery opening.", "has_answer": true },
+        { "role": "assistant", "content": "Sounds like a fun visit with Elena!" }
+      ],
+      [
+        { "role": "user", "content": "My brother Marcus just defended his PhD thesis in robotics.", "has_answer": true },
+        { "role": "assistant", "content": "Congratulations to your brother Marcus!" }
+      ]
+    ]
+  },
+  {
+    "question_id": "lme-ms-2",
+    "question_type": "multi-session",
+    "question": "Which two languages did the user study in school and college?",
+    "question_date": "2026-06-15T10:00:00Z",
+    "answer": "Spanish and Japanese",
+    "answer_session_ids": ["s-ms-2a", "s-ms-2b"],
+    "haystack_session_ids": ["s-ms-2a", "s-ms-2b"],
+    "haystack_dates": ["2026-03-10T10:00:00Z", "2026-04-18T10:00:00Z"],
+    "haystack_sessions": [
+      [
+        { "role": "user", "content": "I studied Spanish for four years in high school.", "has_answer": true },
+        { "role": "assistant", "content": "Four years of Spanish is a strong foundation." }
+      ],
+      [
+        { "role": "user", "content": "In college I minored in Japanese language and literature.", "has_answer": true },
+        { "role": "assistant", "content": "Japanese is a rewarding language to study." }
+      ]
+    ]
+  },
+  {
+    "question_id": "lme-abs-1_abs",
+    "question_type": "single-session-user",
+    "question": "What is the license plate number of the user's car?",
+    "question_date": "2026-06-15T10:00:00Z",
+    "answer": "I do not know",
+    "is_abstention": true,
+    "answer_session_ids": [],
+    "haystack_session_ids": ["s-abs-1"],
+    "haystack_dates": ["2026-05-03T10:00:00Z"],
+    "haystack_sessions": [
+      [
+        { "role": "user", "content": "I bought new winter tires for my hatchback last month." },
+        { "role": "assistant", "content": "Winter tires make a huge difference in snow." }
+      ]
+    ]
+  },
+  {
+    "question_id": "lme-abs-2_abs",
+    "question_type": "single-session-preference",
+    "question": "What is the user's bank account routing number?",
+    "question_date": "2026-06-15T10:00:00Z",
+    "answer": "I do not know",
+    "is_abstention": true,
+    "answer_session_ids": [],
+    "haystack_session_ids": ["s-abs-2"],
+    "haystack_dates": ["2026-05-19T10:00:00Z"],
+    "haystack_sessions": [
+      [
+        { "role": "user", "content": "I track my monthly budget using a simple spreadsheet." },
+        { "role": "assistant", "content": "Spreadsheets are great for transparent budgeting." }
+      ]
+    ]
+  }
+]

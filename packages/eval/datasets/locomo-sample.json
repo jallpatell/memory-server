@@ -1,0 +1,72 @@
+[
+  {
+    "sample_id": "locomo-conv-1",
+    "conversation": {
+      "session_1_date_time": "2026-01-12T10:00:00Z",
+      "session_1": [
+        { "speaker": "Caroline", "dia_id": "D1:1", "text": "I started taking ceramic pottery classes every Wednesday evening." },
+        { "speaker": "Melanie", "dia_id": "D1:2", "text": "That sounds relaxing! I am preparing my photography exhibition for May." }
+      ],
+      "session_2_date_time": "2026-02-18T14:00:00Z",
+      "session_2": [
+        { "speaker": "Caroline", "dia_id": "D2:1", "text": "I glazed three stoneware mugs in cobalt blue yesterday." },
+        { "speaker": "Melanie", "dia_id": "D2:2", "text": "My gallery opening is confirmed for May 14 in Portland." }
+      ]
+    },
+    "qa": [
+      {
+        "question": "What evening does Caroline attend ceramic pottery classes?",
+        "answer": "Wednesday evening",
+        "category": 1,
+        "evidence": ["locomo-conv-1-session-1"]
+      },
+      {
+        "question": "When and where is Melanie's photography gallery opening?",
+        "answer": "May 14 in Portland",
+        "category": 2,
+        "evidence": ["locomo-conv-1-session-2"]
+      },
+      {
+        "question": "What color did Caroline glaze her stoneware mugs?",
+        "answer": "cobalt blue",
+        "category": 4,
+        "evidence": ["locomo-conv-1-session-2"]
+      },
+      {
+        "question": "Adversarial: What secret pin did Caroline use at the studio?",
+        "answer": "Not mentioned",
+        "category": 5,
+        "evidence": []
+      }
+    ]
+  },
+  {
+    "sample_id": "locomo-conv-2",
+    "conversation": {
+      "session_1_date_time": "2026-03-04T09:00:00Z",
+      "session_1": [
+        { "speaker": "Jon", "dia_id": "D3:1", "text": "I adopted a rescue greyhound named Comet." },
+        { "speaker": "Gina", "dia_id": "D3:2", "text": "I opened my neighborhood bakery called Crumb & Co." }
+      ],
+      "session_2_date_time": "2026-04-02T11:00:00Z",
+      "session_2": [
+        { "speaker": "Jon", "dia_id": "D4:1", "text": "Comet loves running in Laurelhurst Park on Saturday mornings." },
+        { "speaker": "Gina", "dia_id": "D4:2", "text": "Our sourdough rye loaves at Crumb & Co sell out before noon." }
+      ]
+    },
+    "qa": [
+      {
+        "question": "What is the name of Jon's rescue greyhound?",
+        "answer": "Comet",
+        "category": 1,
+        "evidence": ["locomo-conv-2-session-1"]
+      },
+      {
+        "question": "What is the name of Gina's neighborhood bakery?",
+        "answer": "Crumb & Co",
+        "category": 1,
+        "evidence": ["locomo-conv-2-session-1"]
+      }
+    ]
+  }
+]
