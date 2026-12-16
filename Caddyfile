@@ -1,0 +1,12 @@
+{$DOMAIN} {
+	encode zstd gzip
+	reverse_proxy api:8788 {
+		# Reuse upstream connections; keep them shorter than the API's 65s keep-alive.
+		transport http {
+			keepalive 30s
+			keepalive_idle_conns 64
+		}
+		health_uri /healthz
+		health_interval 10s
+	}
+}
