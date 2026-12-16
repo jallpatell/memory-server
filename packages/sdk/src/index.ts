@@ -10,6 +10,8 @@
  *    `fetch` to plug in a custom dispatcher, proxies or tracing.
  */
 
+export type TrustLevel = "trusted" | "untrusted" | "quarantined";
+
 export interface Memory {
   namespace: string;
   key: string;
@@ -22,6 +24,19 @@ export interface Memory {
   expiresAt: string | null;
   /** false while the background job has not embedded this memory yet (keyword search still works). */
   embedded: boolean;
+  validFrom?: string | null;
+  validTo?: string | null;
+  ingestedAt?: string;
+  supersedesId?: string | null;
+  supersededById?: string | null;
+  speaker?: string | null;
+  category?: string | null;
+  confidence?: number | null;
+  trustLevel?: TrustLevel;
+  quarantinedReason?: string | null;
+  userId?: string | null;
+  sessionId?: string | null;
+  agentId?: string | null;
 }
 
 export interface PutInput {
@@ -41,6 +56,16 @@ export interface PutInput {
   ttlSeconds?: number | null;
   /** Reuse the same key to make your own retries safe. Generated automatically when omitted. */
   idempotencyKey?: string;
+  validFrom?: string;
+  validTo?: string | null;
+  supersedesKey?: string;
+  speaker?: string;
+  category?: string;
+  confidence?: number;
+  trustLevel?: TrustLevel;
+  userId?: string;
+  sessionId?: string;
+  agentId?: string;
 }
 
 export interface PutResult {
@@ -50,6 +75,24 @@ export interface PutResult {
   replayed: boolean;
 }
 
+export interface SignalWeights {
+  vector?: number;
+  bm25?: number;
+  entity?: number;
+  recency?: number;
+  temporal?: number;
+}
+
+export interface SearchFilters {
+  category?: string;
+  speaker?: string;
+  trustLevel?: TrustLevel;
+  userId?: string;
+  sessionId?: string;
+  agentId?: string;
+  metadata?: Record<string, unknown>;
+}
+
 export interface SearchInput {
   namespace: string;
   query: string;
@@ -57,6 +100,23 @@ export interface SearchInput {
   limit?: number;
   /** 0..1. Drop vector matches whose cosine similarity is below this. */
   minSimilarity?: number;
+  asOf?: string;
+  timeRange?: { from?: string; to?: string };
+  weights?: SignalWeights;
+  tokenBudget?: number;
+  assembleContext?: boolean;
+  abstentionThreshold?: number;
+  includeQuarantined?: boolean;
+  explain?: boolean;
+  filters?: SearchFilters;
+}
+
+export interface SignalScores {
+  vector: number;
+  bm25: number;
+  entity: number;
+  recency: number;
+  temporal: number;
 }
 
 export interface SearchHit {
@@ -66,12 +126,168 @@ export interface SearchHit {
   /** Cosine similarity to the query, or null if this hit came only from keyword search. */
   similarity: number | null;
   matched: Array<"vector" | "keyword">;
+  signals?: SignalScores;
+  explain?: Record<string, unknown>;
+}
+
+export interface ContextItem {
+  key: string;
+  namespace: string;
+  text: string;
+  source: string;
+  speaker?: string | null;
+  category?: string | null;
+  validFrom?: string | null;
+  validTo?: string | null;
+  createdAt: string;
+  score: number;
+  tokens: number;
+  formatted: string;
+}
+
+export interface AssembledContext {
+  text: string;
+  tokensUsed: number;
+  tokenBudget: number;
+  dedupedCount: number;
+  items: ContextItem[];
 }
 
 export interface SearchResult {
   hits: SearchHit[];
   /** true if the embedding provider was unavailable and only keyword search ran. */
   degraded: boolean;
+  confidence?: number;
+  abstained?: boolean;
+  abstentionReason?: string;
+  context?: AssembledContext;
+}
+
+export interface IngestMessageInput {
+  messageId: string;
+  role: "user" | "assistant" | "system" | "tool";
+  content: string;
+  timestamp: string;
+  source?: string;
+  trustLevel?: TrustLevel;
+  metadata?: Record<string, unknown>;
+}
+
+export interface IngestMessagesInput {
+  namespace: string;
+  sessionId: string;
+  messages: IngestMessageInput[];
+  extract?: boolean;
+}
+
+export interface IngestMessagesResult {
+  batchId: string;
+  accepted: number;
+  deduped: number;
+  status: "queued" | "processing" | "completed" | "partial_failed" | "failed";
+}
+
+export interface IngestBatch {
+  id: string;
+  namespace?: string;
+  sessionId?: string;
+  status: "queued" | "processing" | "completed" | "partial_failed" | "failed";
+  messageCount: number;
+  dedupedCount: number;
+  extractedCount?: number;
+  error?: string | null;
+  createdAt: string;
+  completedAt?: string | null;
+}
+
+export interface ForgetInput {
+  namespace?: string;
+  query?: string;
+  key?: string;
+  userId?: string;
+  dryRun?: boolean;
+}
+
+export interface ForgetResult {
+  deletedCount: number;
+  keys: string[];
+  derivedCleaned?: number;
+  dryRun?: boolean;
+  breakdown?: {
+    memories: number;
+    revisions: number;
+    derivedArtifacts: number;
+    idempotencyKeys: number;
+    conversationMessages: number;
+    jobs: number;
+    cacheEntriesCleared: number;
+  };
+}
+
+export interface ExportInput {
+  namespace?: string;
+  userId?: string;
+  includeAudit?: boolean;
+}
+
+export interface AuditEvent {
+  id: string;
+  tenantId: string;
+  keyId?: string | null;
+  actor: string;
+  action: string;
+  resourceType: string;
+  resourceRef: string;
+  outcome: string;
+  requestId?: string | null;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface ExportResult {
+  exportedAt: string;
+  tenantId?: string;
+  scope?: { namespace: string | null; userId: string | null };
+  memories: Array<Record<string, unknown>>;
+  revisions?: Array<Record<string, unknown>>;
+  conversationMessages?: Array<Record<string, unknown>>;
+  derivedArtifacts?: Array<Record<string, unknown>>;
+  auditSummary?: {
+    totalEvents: number;
+    byAction: Record<string, number>;
+    recentEvents: AuditEvent[];
+  };
+}
+
+export interface AuditQueryInput {
+  action?: string;
+  from?: string;
+  to?: string;
+  limit?: number;
+  after?: string | number;
+}
+
+export interface AuditPage {
+  items: AuditEvent[];
+  nextCursor: string | null;
+}
+
+export interface RotateKeyInput {
+  keyId?: string;
+  name?: string;
+  expiresPreviousInSeconds?: number;
+  newKeyExpiresInSeconds?: number;
+}
+
+export interface RotateKeyResult {
+  key: string;
+  keyId: string;
+  keyPrefix?: string;
+  keyVersion: number;
+  rotatedFromId?: string | null;
+  previousKeyExpiresAt?: string | null;
+  scopes?: Array<"read" | "write">;
+  createdAt?: string;
 }
 
 export interface Revision {
@@ -124,7 +340,7 @@ export class MemoryConflictError extends MemoryApiError {
 }
 
 interface RequestOptions {
-  query?: Record<string, string | number | undefined>;
+  query?: Record<string, string | number | boolean | undefined>;
   body?: unknown;
   headers?: Record<string, string>;
   signal?: AbortSignal;
@@ -232,6 +448,59 @@ export class MemoryClient {
 
   async search(input: SearchInput, opts: { signal?: AbortSignal } = {}): Promise<SearchResult> {
     const res = await this.request<SearchResult>("POST", "/v1/search", { body: input, signal: opts.signal });
+    return res.data;
+  }
+
+  async assembleContext(input: SearchInput, opts: { signal?: AbortSignal } = {}): Promise<SearchResult> {
+    const res = await this.request<SearchResult>("POST", "/v1/context", { body: input, signal: opts.signal });
+    return res.data;
+  }
+
+  async ingestMessages(input: IngestMessagesInput, opts: { signal?: AbortSignal } = {}): Promise<IngestMessagesResult> {
+    const res = await this.request<IngestMessagesResult>("POST", "/v1/conversations/messages", {
+      body: input,
+      signal: opts.signal,
+    });
+    return res.data;
+  }
+
+  async getIngestBatch(batchId: string, opts: { signal?: AbortSignal } = {}): Promise<IngestBatch> {
+    const res = await this.request<{ batch: IngestBatch }>("GET", `/v1/ingest/batches/${enc(batchId)}`, opts);
+    return res.data.batch;
+  }
+
+  async forget(input: ForgetInput, opts: { signal?: AbortSignal } = {}): Promise<ForgetResult> {
+    const res = await this.request<ForgetResult>("POST", "/v1/forget", { body: input, signal: opts.signal });
+    return res.data;
+  }
+
+  async exportData(input: ExportInput = {}, opts: { signal?: AbortSignal } = {}): Promise<ExportResult> {
+    const res = await this.request<ExportResult>("GET", "/v1/export", {
+      query: { namespace: input.namespace, userId: input.userId, includeAudit: input.includeAudit },
+      signal: opts.signal,
+    });
+    return res.data;
+  }
+
+  async queryAudit(input: AuditQueryInput = {}, opts: { signal?: AbortSignal } = {}): Promise<AuditPage> {
+    const res = await this.request<AuditPage>("GET", "/v1/audit", {
+      query: {
+        action: input.action,
+        from: input.from,
+        to: input.to,
+        limit: input.limit,
+        after: input.after,
+      },
+      signal: opts.signal,
+    });
+    return res.data;
+  }
+
+  async rotateKey(input: RotateKeyInput = {}, opts: { signal?: AbortSignal } = {}): Promise<RotateKeyResult> {
+    const res = await this.request<RotateKeyResult>("POST", "/v1/keys/rotate", {
+      body: input,
+      signal: opts.signal,
+    });
     return res.data;
   }
 
