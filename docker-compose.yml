@@ -1,0 +1,76 @@
+# docker compose up -d --build
+# Then create a key:  docker compose run --rm cli create-key --tenant acme
+name: memory-server
+
+x-app: &app
+  build: .
+  env_file: .env
+  environment:
+    DATABASE_URL: postgres://memory:${POSTGRES_PASSWORD:-memory}@db:5432/memory
+  depends_on:
+    db: { condition: service_healthy }
+  restart: unless-stopped
+
+services:
+  db:
+    image: pgvector/pgvector:pg17          # PostgreSQL 17 + pgvector 0.8.x
+    environment:
+      POSTGRES_USER: memory
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-memory}
+      POSTGRES_DB: memory
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U memory -d memory"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  migrate:
+    <<: *app
+    command: ["node", "packages/server/dist/cli.js", "migrate"]
+    restart: "no"
+
+  api:
+    <<: *app
+    environment:
+      DATABASE_URL: postgres://memory:${POSTGRES_PASSWORD:-memory}@db:5432/memory
+      HOST: 0.0.0.0
+    depends_on:
+      db: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+    ports: ["127.0.0.1:${PORT:-8788}:8788"]   # published to localhost only; put the proxy below in front for HTTPS
+    stop_grace_period: 20s
+
+  worker:
+    <<: *app
+    command: ["node", "packages/server/dist/worker.js"]
+    depends_on:
+      db: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+    healthcheck: { disable: true }
+    stop_grace_period: 40s
+
+  # Admin commands:  docker compose run --rm cli create-key --tenant acme
+  cli:
+    <<: *app
+    entrypoint: ["node", "packages/server/dist/cli.js"]
+    profiles: ["tools"]
+    restart: "no"
+
+  # Automatic HTTPS (Let's Encrypt). Enable with:  DOMAIN=memory.example.com docker compose --profile proxy up -d
+  # Also set TRUST_PROXY=true in .env so rate limiting sees real client IPs.
+  proxy:
+    image: caddy:2
+    profiles: ["proxy"]
+    ports: ["80:80", "443:443"]
+    environment: { DOMAIN: "${DOMAIN:-localhost}" }
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on: [api]
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  caddy_data:
