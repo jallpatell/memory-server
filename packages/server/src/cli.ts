@@ -3,6 +3,8 @@ import { createApiKey, revokeApiKey, type Scope } from "./auth.js";
 import { loadConfig } from "./config.js";
 import { assertSchemaCompatible, createPool, migrate } from "./db.js";
 import { createEmbedder } from "./embedding.js";
+import { AuditRecorder, KeyRotationService } from "./governance.js";
+import { IngestService } from "./ingest.js";
 import { enqueueStaleEmbeddings } from "./jobs.js";
 import { createLogger } from "./log.js";
 
@@ -12,7 +14,10 @@ const USAGE = `memory-server admin CLI
   create-key --tenant <name> [--name <label>] [--scopes read,write]
                                             create a tenant (if new) and print a new API key ONCE
   revoke-key <key-id>                       revoke an API key
+  rotate-key --tenant <name> --key-id <uuid> [--grace-seconds <n>]
+                                            rotate an existing API key and print the new key ONCE
   reembed                                   queue embedding jobs for memories lacking a vector from the current model
+  purge-messages [--days <n>]               purge extracted/skipped raw conversation messages past retention window
 `;
 
 const [command, ...rest] = process.argv.slice(2);
@@ -48,10 +53,50 @@ try {
       console.log((await revokeApiKey(pool, id)) ? "revoked" : "no active key with that id");
       break;
     }
+    case "rotate-key": {
+      await assertSchemaCompatible(pool, config.EMBEDDING_DIM);
+      const { values } = parseArgs({
+        args: rest,
+        options: {
+          tenant: { type: "string" },
+          "key-id": { type: "string" },
+          "grace-seconds": { type: "string" },
+        },
+      });
+      if (!values.tenant || !values["key-id"]) {
+        throw new Error("--tenant and --key-id are required");
+      }
+      const tenantRow = (await pool.query<{ id: string }>("SELECT id FROM tenants WHERE name = $1", [values.tenant])).rows[0];
+      if (!tenantRow) throw new Error(`tenant not found: ${values.tenant}`);
+      const graceSeconds = values["grace-seconds"] !== undefined ? Number(values["grace-seconds"]) : 3600;
+      const rotation = new KeyRotationService({ pool, audit: new AuditRecorder() });
+      const res = await rotation.rotate(
+        {
+          tenantId: tenantRow.id,
+          keyId: values["key-id"],
+          keyName: "cli",
+          scopes: ["read", "write"],
+        },
+        { keyId: values["key-id"], expiresPreviousInSeconds: graceSeconds },
+      );
+      console.log(
+        `tenant: ${values.tenant}\nnew key id: ${res.keyId}\nversion: ${res.keyVersion}\nprevious expires: ${res.previousKeyExpiresAt}\n\nAPI key (shown once, store it safely):\n${res.key}`,
+      );
+      break;
+    }
     case "reembed": {
       await assertSchemaCompatible(pool, config.EMBEDDING_DIM);
       const n = await enqueueStaleEmbeddings(pool, createEmbedder(config).model);
       console.log(`queued ${n} memories for embedding`);
+      break;
+    }
+    case "purge-messages": {
+      await assertSchemaCompatible(pool, config.EMBEDDING_DIM);
+      const { values } = parseArgs({ args: rest, options: { days: { type: "string" } } });
+      const days = values.days !== undefined ? Number(values.days) : config.INGEST_RAW_RETENTION_DAYS;
+      const ingest = new IngestService({ pool, log });
+      const res = await ingest.purgeExpiredMessages({ olderThanDays: days });
+      console.log(`deletedMessages=${res.deletedMessages} deletedBatches=${res.deletedBatches}`);
       break;
     }
     default:

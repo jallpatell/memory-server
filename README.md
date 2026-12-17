@@ -1,26 +1,27 @@
 # memory-server
 
-A persistent memory service for AI agents. An agent writes facts ("the user is vegetarian"), and later asks for the few that matter ("what should I recommend for dinner?"), across sessions, tools and users.
+A persistent memory service for AI agents. An agent writes facts ("the user is vegetarian") or ingests conversation turns, and later recalls what matters ("what should I recommend for dinner?") across sessions, tools, and users with bitemporal history, calibrated abstention, and tenant-isolated governance.
 
-**Stack:** TypeScript (Node 22) · PostgreSQL + pgvector · Fastify · official MCP SDK · zero-dependency TypeScript SDK
+**Stack:** TypeScript (Node 22) · PostgreSQL + pgvector · Fastify · official MCP SDK · TypeScript & Python SDKs · `@memory/eval`
 
 ```
  Agent / Claude Code / Cursor / your app
-     │  @memory/sdk (REST)        MCP client (JSON-RPC)
+     │  @memory/sdk · memory_sdk (Python)       MCP client (Streamable HTTP)
      ▼
- ┌────────────────────────────── api (Fastify) ───────────────────────────────┐
- │ auth (hashed API keys, scopes) · rate limit · body limit · validation (zod) │
- │ POST /v1/memories  GET /v1/memories/…  POST /v1/search  POST /mcp           │
+ ┌────────────────────────────── api (Fastify) ────────────────────────────────┐
+ │ auth (hashed/expiring keys, scopes) · trust quarantine · rate limit · zod   │
+ │ /v1/memories · /v1/conversations/messages · /v1/search · /v1/context · /mcp │
+ │ /v1/forget · /v1/export · /v1/audit · /v1/keys/rotate · /metrics            │
  └───────────────┬─────────────────────────────────────────────────────────────┘
-                 │ one MemoryStore (tenant-scoped SQL)           ┌─────────────────┐
-                 ▼                                               │ embedding model │
- ┌─────────── PostgreSQL + pgvector ───────────┐    NOTIFY       │ (OpenAI-compat.)│
- │ memories · memory_revisions · jobs · keys   │ ──────────────► └────────▲────────┘
- │ HNSW (cosine) + GIN full-text + constraints │                          │ batched
- └──────────────────▲──────────────────────────┘                          │
+                 │ RLS-scoped SQL (memory_app / app.tenant_id)   ┌───────────────────┐
+                 ▼                                               │ embedding & LLM   │
+ ┌─────────── PostgreSQL + pgvector ───────────┐    NOTIFY       │ (OpenAI-compat.   │
+ │ memories (bitemporal) · memory_terms (BM25) │ ──────────────► │  or offline fake) │
+ │ conversation_messages · audit_logs (opaque) │                 └────────▲──────────┘
+ └──────────────────▲──────────────────────────┘                          │ batched
                     │ claim FOR UPDATE SKIP LOCKED                        │
                     └───────────────────────── worker ────────────────────┘
-                               embed · expire sweep · retries · dead-letter
+                          embed · extract · expire/retention sweep · dead-letter
 ```
 
 ## Quick start
@@ -28,7 +29,7 @@ A persistent memory service for AI agents. An agent writes facts ("the user is v
 ### Docker (recommended)
 
 ```bash
-cp .env.example .env          # set EMBEDDING_API_KEY (or switch to Ollama, see below) and POSTGRES_PASSWORD
+cp .env.example .env          # set EMBEDDING_API_KEY / LLM_API_KEY (or use Ollama / local) and POSTGRES_PASSWORD
 docker compose up -d --build  # db + migrations + api + worker
 docker compose run --rm cli create-key --tenant acme   # prints an API key ONCE
 curl localhost:8788/readyz
@@ -44,6 +45,7 @@ createdb -h localhost -U postgres memory
 npm install
 export DATABASE_URL=postgres://postgres:postgres@localhost:5432/memory
 export EMBEDDING_PROVIDER=hash EMBEDDING_DIM=64        # offline stand-in; use a real model for real use
+export LLM_PROVIDER=fake                               # offline deterministic extractor; set LLM_API_KEY for OpenAI-compatible
 npm run migrate
 npm run create-key -- --tenant acme
 npm run dev:api        # terminal 1
@@ -53,97 +55,113 @@ npm test               # needs a superuser Postgres at TEST_ADMIN_DATABASE_URL (
 
 ## Using it
 
-### TypeScript SDK
+### TypeScript SDK (`@memory/sdk`)
 
 ```ts
 import { MemoryClient, MemoryConflictError } from "@memory/sdk";
 
 const memory = new MemoryClient({ baseUrl: "http://localhost:8788", apiKey: process.env.MEMORY_KEY! });
 
-// Save. Provenance (`source`) is mandatory: a memory is never a detached string.
+// Save directly with provenance (`source`) and optional bitemporal bounds.
 const { memory: m } = await memory.put({
   namespace: "user-42", key: "diet",
   text: "The user is vegetarian", source: "chat:2026-12-11",
 });
 
-// Recall: hybrid semantic + keyword search, scoped to one namespace.
-const { hits } = await memory.search({ namespace: "user-42", query: "restaurant recommendations?" });
+// Ingest raw conversation messages for async LLM fact extraction + bitemporal supersession.
+const batch = await memory.ingestMessages({
+  namespace: "user-42",
+  sessionId: "sess-1",
+  messages: [{ messageId: "m1", role: "user", content: "I moved to Seattle last Friday.", timestamp: "2026-12-11T10:00:00Z" }],
+});
 
-// Update safely: you must say which revision you read.
+// Multi-signal search + calibrated abstention + token-budgeted chronological context assembly.
+const res = await memory.assembleContext({
+  namespace: "user-42",
+  query: "restaurant recommendations?",
+  tokenBudget: 2000,
+  asOf: "2026-12-12T00:00:00Z",
+});
+
+// Update safely with optimistic concurrency control.
 try {
   await memory.put({ namespace: "user-42", key: "diet", text: "Now vegan", source: "chat:2026-12-20", expectedRevision: m.revision });
 } catch (e) {
   if (e instanceof MemoryConflictError) console.log("someone changed it; now at revision", e.currentRevision);
 }
 
-await memory.deleteNamespace("user-42"); // "forget everything about this user" (history included)
+// Governance: forget with zero residue, export, audit, and key rotation.
+await memory.forget({ namespace: "user-42", query: "moved to Seattle" });
 ```
 
-The SDK retries network errors and 408/429/5xx with jittered backoff. Writes carry an `Idempotency-Key` that is reused across retries, so a retry after a lost response can never double-write (tested).
+### Python SDK (`packages/python-sdk`)
+
+Zero-dependency sync (`MemoryClient`) and async (`AsyncMemoryClient`) clients with `Retry-After` + jittered retries, automatic `Idempotency-Key`, and full M1 endpoint coverage (`put`, `get`, `list`, `iterate`, `history`, `delete`, `delete_namespace`, `search`, `ingest_messages`, `get_ingest_batch`, `forget`, `export_data`, `query_audit`, `rotate_key`):
+
+```python
+from memory_sdk import MemoryClient
+
+with MemoryClient(base_url="http://localhost:8788", api_key="mk_...") as client:
+    client.ingest_messages(
+        namespace="user-42",
+        session_id="sess-1",
+        messages=[{"messageId": "m1", "role": "user", "content": "I prefer tea.", "timestamp": "2026-12-11T10:00:00Z"}],
+    )
+    hits = client.search(namespace="user-42", query="drink preference")
+```
+
+Run Python SDK tests: `python3 -m unittest discover -s packages/python-sdk/tests -v`.
 
 ### REST API (`Authorization: Bearer <key>`)
 
 | Method & path | Purpose |
 |---|---|
-| `POST /v1/memories` | Create (201) or update (200). Header `Idempotency-Key` optional. `expectedRevision` omitted/0 = create-only, `n` = update iff at revision n (409 otherwise). |
-| `GET /v1/memories?namespace=&limit=&after=` | List, keyset pagination (`nextCursor`). |
-| `GET /v1/memories/:ns/:key` · `/history` | Read one / all revisions. |
-| `DELETE /v1/memories/:ns/:key` | Hard delete (history cascades). |
-| `DELETE /v1/namespaces/:ns` | Delete everything in a namespace. |
-| `POST /v1/search` | `{namespace, query, limit?, minSimilarity?}` → hits with `score`, `similarity`, `matched: ["vector","keyword"]`. |
-| `GET /healthz` · `/readyz` | Liveness / readiness (DB check). |
+| `POST /v1/memories` | Create (201) or update (200) with optional `Idempotency-Key`, `validFrom`, `validTo`, `supersedesKey`, `trustLevel`, scopes. |
+| `GET /v1/memories?namespace=&limit=&after=` | List memories with keyset pagination (`nextCursor`). |
+| `GET /v1/memories/:ns/:key` · `/history` | Read one memory or all revisions. |
+| `DELETE /v1/memories/:ns/:key` · `DELETE /v1/namespaces/:ns` | Hard delete one memory or an entire namespace (history cascades). |
+| `POST /v1/conversations/messages` | Batch-ingest messages (`202 Accepted` `{ batchId, accepted, deduped, status }`); idempotent per `(tenant, namespace, sessionId, messageId)`; enforces `429` + `Retry-After`. |
+| `GET /v1/ingest/batches/:batchId` | Inspect async extraction batch progress and counts. |
+| `POST /v1/search` | Multi-signal search (pgvector + Okapi BM25 + entity + recency + temporal) with `asOf`, `timeRange`, `weights`, `filters`, `abstentionThreshold`, `explain`, `includeQuarantined`. |
+| `POST /v1/context` | Token-budgeted, chronologically ordered context assembly with provenance & `[valid: ...]` annotations. |
+| `POST /v1/forget` | Delete by `key`, `query`, `userId`, or `namespace` (with `dryRun` preview), cascading across revisions, derived artifacts, idempotency keys, jobs, and raw messages. |
+| `GET /v1/export` | Export tenant/namespace/user memories, revisions, conversation messages, derived artifacts, and audit summary. |
+| `GET /v1/audit` | Query immutable, opaque-reference (PII-free) audit log with cursor pagination. |
+| `POST /v1/keys/rotate` | Rotate an active API key with configurable grace window (`expiresPreviousInSeconds`). |
+| `GET /healthz` · `/readyz` · `/metrics` | Unauthenticated liveness, DB readiness, and Prometheus `0.0.4` metrics (RED, queue depth/age, stage histograms). |
 
 Errors are always `{"error": {"code", "message", "details?"}}`. Every response carries `x-request-id`.
 
-### MCP
+### MCP (`POST /mcp`)
 
-`POST /mcp` speaks MCP over Streamable HTTP, **stateless** (no sessions, plain JSON responses). Tools: `memory_search`, `memory_put`, `memory_get`, `memory_list`, `memory_history`, `memory_delete`, each with a described schema and read-only/destructive annotations. Tool failures return `isError: true` with a machine-readable body (e.g. a conflict includes `currentRevision`) so the model can recover; unknown methods return JSON-RPC errors.
+Stateless Streamable HTTP MCP endpoint exposing 9 tools with read-only/destructive annotations and untrusted-data framing:
+`memory_search`, `memory_put`, `memory_get`, `memory_list`, `memory_history`, `memory_delete`, `memory_ingest`, `memory_forget`, `memory_export`.
 
 ```bash
-# Claude Code
 claude mcp add --transport http memory http://localhost:8788/mcp --header "Authorization: Bearer mk_..."
-# MCP Inspector
-npx @modelcontextprotocol/inspector      # transport: Streamable HTTP, URL: http://localhost:8788/mcp, header Authorization
 ```
-> The server side is verified in this repo's tests with the official MCP SDK client. The client-side config snippets above follow each client's documented syntax but were not run here, so check them against your client's current docs. Auth is a static bearer key; clients that *require* OAuth (for example hosted "custom connector" UIs) are not supported yet.
 
-## Choosing the embedding model
+## Choosing embedding & LLM models
 
-Memory text is embedded by the **worker**, never on the write path, using any OpenAI-compatible `/embeddings` endpoint.
+Memory text is embedded and extracted asynchronously by the **worker**, using OpenAI-compatible `/embeddings` and `/chat/completions` endpoints (or offline `EMBEDDING_PROVIDER=hash` / `LLM_PROVIDER=fake` in dev/CI):
 
-| Option | Config |
-|---|---|
-| **OpenAI** (default; strong, cheap, hosted) | `EMBEDDING_MODEL=text-embedding-3-small`, `EMBEDDING_DIM=1536`. To shrink storage: `EMBEDDING_DIM=1024 EMBEDDING_SEND_DIMENSIONS=true`. |
-| **Local / private** (Ollama, vLLM, TEI) | e.g. `nomic-embed-text`: `EMBEDDING_BASE_URL=http://localhost:11434/v1 EMBEDDING_DIM=768 EMBEDDING_QUERY_PREFIX="search_query: " EMBEDDING_DOCUMENT_PREFIX="search_document: "` |
+- **Embeddings:** `EMBEDDING_PROVIDER=openai|hash`, `EMBEDDING_BASE_URL`, `EMBEDDING_API_KEY`, `EMBEDDING_MODEL` (default `text-embedding-3-small`), `EMBEDDING_DIM` (default `1536`).
+- **Extraction LLM:** `LLM_PROVIDER=openai|fake` (defaults to `openai` when `LLM_API_KEY` is set, otherwise `fake`), `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` (default `gpt-4o-mini`), `LLM_TIMEOUT_MS`, `EXTRACT_BATCH_SIZE`, `EXTRACT_CONCURRENCY`, `INGEST_RATE_LIMIT_PER_MIN`, `INGEST_RAW_RETENTION_DAYS`.
 
-Rules of thumb: pick the model **before** you have data, because `EMBEDDING_DIM` is baked into the column (the server refuses to start on a mismatch); evaluate candidates on *your* queries; every vector is tagged with its model, and search ignores vectors from any other model. To switch models with the same dimension: change `EMBEDDING_MODEL`, restart the worker; it re-queues stale memories automatically (`reembed` CLI does the same on demand). A different dimension needs a new migration and a full re-embed.
+Admin CLI (`npm run cli -w @memory/server -- <command>`):
+`migrate`, `create-key`, `revoke-key`, `rotate-key`, `reembed`, `purge-messages`.
 
-## Design decisions (and the principle behind each)
+## Evaluation harness (`@memory/eval`)
 
-- **Invariants live in the database.** Unique `(tenant, namespace, key)`, `CHECK`s on sizes, a vector can't exist without its model tag, deletes cascade to history. Application bugs can't violate them.
-- **No silent overwrites.** Updates are a compare-and-swap on `revision` inside one SQL statement; two racing writers cannot both win (tested with 8 concurrent writers).
-- **Writes never wait on the embedding API.** The write transaction saves the memory, its history row and a job together (transactional outbox). A memory is keyword-searchable instantly and semantically searchable once the worker catches up. If the embedding provider is down, writes still succeed and search degrades to keyword-only (`degraded: true`).
-- **Job queue on Postgres** (`FOR UPDATE SKIP LOCKED`): no extra infrastructure, jobs commit atomically with data, leases recover from crashed workers, retries use exponential backoff + jitter, bad jobs go `dead`. `NOTIFY` wakes idle workers instantly; polling is only a fallback. Rapid edits of one memory collapse into one job, and a vector computed for a stale revision is discarded.
-- **Hybrid search with Reciprocal Rank Fusion.** Keyword and vector scores are on unrelated scales, so we fuse *ranks*. Tenant/namespace filters are applied inside both candidate queries, before ranking.
-- **Steady connections.** Keep-alive (65s) outlives typical load-balancer idle timeouts; header/request timeouts; idle sockets closed and in-flight requests drained on SIGTERM; DB pool with fail-fast acquire, statement timeout and an `error` handler so a database restart can't crash the process (tested by restarting Postgres under a live API + worker); worker's LISTEN connection reconnects with backoff; MCP is stateless so any replica can serve any request.
-- **Security basics.** API keys stored as SHA-256 only; scopes (`read`/`write`); body limit with `413` + `Connection: close`; strict schemas reject unknown fields; per-key rate limiting; secrets redacted from logs; internal errors never leak. Stored memories are **untrusted text**: tool output tells the model not to follow instructions found inside them (prompt-injection hygiene).
+`@memory/eval` (`packages/eval`) implements benchmark adapters (LongMemEval-S 6-category, LoCoMo non-adversarial, MEME dependency cascades/absence, calibrated abstention, labelled extraction), `no-memory` / `plain-rag` / `full-context` (forbidding silent truncation) / `memory-server` runners, official category-specific judges, SHA-256 response caching, paired McNemar exact tests + 95% Wilson CIs, and Methodology Rules 1–5 CI gates.
 
-## Scaling notes (measured, not guessed)
+```bash
+npm run test:eval                   # unit & methodology tests
+bash scripts/eval-gate.sh           # deterministic offline CI regression gate
+```
 
-HNSW finds the nearest *global* neighbours first and applies the tenant filter afterwards. I reproduced the failure on 40k vectors from tenant A plus 20k from tenant B, all of A's closer to the query: for B, `LIMIT 40` returned **0** rows without iterative scan and **17** with `hnsw.iterative_scan = relaxed_order` (pgvector 0.8.1). The planner avoids the problem for *small* tenants (it uses the tenant index instead), and the iterative scan helps mid-size ones. It is still capped by `hnsw.max_scan_tuples` (default 20,000). The keyword leg of the hybrid search is a backstop, but if you host many large tenants, partition `memories` by tenant (or hash of tenant) with one HNSW index per partition. Search enables iterative scan automatically on pgvector ≥ 0.8.
+## Operations, backup & security
 
-## Verification status
-
-Run in this repo's development environment: **77 tests passing** (store, races, idempotency, queue/worker, HTTP, a real MCP client, SDK retries, embedder vs a fake provider) on PostgreSQL 16 + pgvector 0.8.1 (the first 69 also passed on pgvector 0.6.0); strict `tsc`; `npm audit` clean; compiled API + worker run as separate processes and survive a Postgres restart; both exit 0 on SIGTERM.
-
-**Not verified here:** the Dockerfile/compose/Caddy files were never built or run (no Docker in the sandbox); no call to the real OpenAI API was made (the embedder is tested against a fake OpenAI-compatible server); no load/latency benchmarking; nothing above ~60k vectors.
-
-## Known limitations / next steps
-
-1. **Row-level security** as defense in depth for tenant isolation (today every query is tenant-scoped in code and tested).
-2. **OAuth 2.1** for the MCP endpoint (needed by some hosted clients), plus per-key rate limits stored in Redis/Postgres for multi-instance fleets.
-3. **Metrics & tracing** (Prometheus/OpenTelemetry): queue depth and age, embed latency, search latency, 4xx/5xx rates. Logs already include request ids and a periodic queue summary.
-4. **Fact extraction**: an LLM job that turns raw conversation into atomic memories and merges duplicates/contradictions (`memory.extract` queue).
-5. **Reranker** stage on the top-k, and an evaluation harness (50-200 labelled queries, recall@k in CI) before changing models, weights or chunking.
-6. Non-English full-text search (`to_tsvector('english', …)` is hard-coded; vectors handle multilingual text if your model does).
-7. Heartbeat/lease extension for very long jobs (current jobs are seconds long; the lease is 60s).
+- **Row-Level Security (`D1`):** Migration `005_rls_policies.sql` provisions non-superuser `memory_app` (`NOBYPASSRLS`) and `FORCE ROW LEVEL SECURITY` on all tenant-scoped tables (`app.tenant_id` transaction-local context).
+- **Trust & injection defense (`C3`):** Untrusted sources (`web:`, `email:`, etc.) and prompt-injection payloads are quarantined out of default recall and neutralized inside `<memory_data data_only="true">` envelopes.
+- **Backup & PITR runbook (`D5`):** See [docs/OPERATIONS_AND_BACKUP.md](docs/OPERATIONS_AND_BACKUP.md) and `scripts/backup-restore-drill.sh` (`RPO <= 5 min`, `RTO <= 1 h`, 30-day backup expiry aligned with `C1`).

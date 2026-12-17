@@ -32,7 +32,17 @@ describe("MCP over Streamable HTTP (official SDK client)", () => {
     const c = await connect(t.key);
     expect(c.getInstructions()).toContain("untrusted");
     const { tools } = await c.listTools();
-    expect(tools.map((x) => x.name).sort()).toEqual(["memory_delete", "memory_get", "memory_history", "memory_list", "memory_put", "memory_search"]);
+    expect(tools.map((x) => x.name).sort()).toEqual([
+      "memory_delete",
+      "memory_export",
+      "memory_forget",
+      "memory_get",
+      "memory_history",
+      "memory_ingest",
+      "memory_list",
+      "memory_put",
+      "memory_search",
+    ]);
     const byName = Object.fromEntries(tools.map((x) => [x.name, x]));
     expect(byName.memory_search!.annotations?.readOnlyHint).toBe(true);
     expect(byName.memory_delete!.annotations?.destructiveHint).toBe(true);

@@ -4,11 +4,16 @@ import { createApiKey, type Principal, type Scope } from "../src/auth.js";
 import { loadConfig, type Config } from "../src/config.js";
 import { createPool } from "../src/db.js";
 import { HashEmbedder, type Embedder } from "../src/embedding.js";
-import { buildApp } from "../src/http.js";
+import { defaultUpsertMemory, extractHandler } from "../src/extraction.js";
+import { buildApp, type AppDeps } from "../src/http.js";
 import { embedHandler } from "../src/jobs.js";
+import { FakeLlmProvider, type LlmProvider } from "../src/llm.js";
 import { createLogger } from "../src/log.js";
+import { MetricsRegistry } from "../src/metrics.js";
 import { claim, complete } from "../src/queue.js";
+import { withTenantTx } from "../src/rls.js";
 import { MemoryStore } from "../src/store.js";
+import { TrustEvaluator, type TrustLevel } from "../src/trust.js";
 
 export const TEST_DB_URL = process.env.TEST_DATABASE_URL ?? "postgres://postgres@127.0.0.1:5432/memory_test";
 export const TEST_DIM = 64;
@@ -19,6 +24,7 @@ export function testConfig(overrides: Record<string, string> = {}): Config {
     DATABASE_URL: TEST_DB_URL,
     EMBEDDING_PROVIDER: "hash",
     EMBEDDING_DIM: String(TEST_DIM),
+    LLM_PROVIDER: "fake",
     LOG_LEVEL: "silent",
     RATE_LIMIT_PER_MINUTE: "100000",
     ...overrides,
@@ -30,6 +36,7 @@ export interface TestEnv {
   pool: pg.Pool;
   embedder: Embedder;
   store: MemoryStore;
+  metrics: MetricsRegistry;
   close(): Promise<void>;
 }
 
@@ -37,8 +44,18 @@ export function makeEnv(opts: { embedder?: Embedder; config?: Record<string, str
   const config = testConfig(opts.config);
   const pool = createPool(config, silent);
   const embedder = opts.embedder ?? new HashEmbedder(TEST_DIM);
-  const store = new MemoryStore({ pool, embedder, log: silent, queryTimeoutMs: 1000 });
-  return { config, pool, embedder, store, close: () => pool.end() };
+  const metrics = new MetricsRegistry();
+  const store = new MemoryStore({
+    pool,
+    embedder,
+    log: silent,
+    queryTimeoutMs: 1000,
+    withTenant: withTenantTx,
+    metrics: {
+      observeSearchLatency: (ms, status) => metrics.recordSearch(ms / 1000, "hybrid", status),
+    },
+  });
+  return { config, pool, embedder, store, metrics, close: () => pool.end() };
 }
 
 export interface TestTenant {
@@ -75,8 +92,57 @@ export async function processEmbedJobs(env: Pick<TestEnv, "pool" | "embedder">, 
   }
 }
 
-export async function startServer(env: TestEnv) {
-  const app = await buildApp({ config: env.config, pool: env.pool, store: env.store, embedder: env.embedder, log: silent });
+/** Process queued extract jobs synchronously with FakeLlmProvider (or a custom LlmProvider). */
+export async function processExtractJobs(
+  env: Pick<TestEnv, "pool" | "store">,
+  opts: { llm?: LlmProvider; once?: boolean } = {},
+): Promise<number> {
+  const llm = opts.llm ?? new FakeLlmProvider();
+  const trustEvaluator = new TrustEvaluator();
+  const baseUpsert = defaultUpsertMemory(env.pool);
+  const handler = extractHandler({
+    pool: env.pool,
+    llm,
+    log: silent,
+    batchSize: 20,
+    searchMemories: (principal, input) => env.store.search(principal, input),
+    upsertMemory: async (principal, input) => {
+      const res = await baseUpsert(principal, input);
+      const cls = trustEvaluator.classify(
+        input.source,
+        input.text,
+        input.metadata?.trustLevel as TrustLevel | undefined,
+      );
+      if (cls.trustLevel !== "trusted") {
+        await env.pool.query(
+          `UPDATE memories SET trust_level = $2, quarantined_reason = $3 WHERE id = $1`,
+          [res.memoryId, cls.trustLevel, cls.quarantinedReason],
+        );
+      }
+      return res;
+    },
+  });
+  let total = 0;
+  for (;;) {
+    const jobs = await claim(env.pool, "extract", "test-extract-worker", 20, 30);
+    if (jobs.length === 0) return total;
+    const failures = (await handler.handle(jobs)) ?? new Map();
+    await complete(env.pool, jobs.filter((j) => !failures.has(j.id)).map((j) => j.id), "test-extract-worker");
+    total += jobs.length;
+    if (opts.once) return total;
+  }
+}
+
+export async function startServer(env: TestEnv, overrides: Partial<AppDeps> = {}) {
+  const app = await buildApp({
+    config: env.config,
+    pool: env.pool,
+    store: env.store,
+    embedder: env.embedder,
+    log: silent,
+    metrics: env.metrics,
+    ...overrides,
+  });
   await app.listen({ host: "127.0.0.1", port: 0 });
   const addr = app.server.address();
   if (!addr || typeof addr === "string") throw new Error("no address");

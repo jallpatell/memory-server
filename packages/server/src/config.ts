@@ -49,6 +49,16 @@ const schema = z
     /** Query-time budget. If embedding the query takes longer, search degrades to keyword-only. */
     EMBEDDING_QUERY_TIMEOUT_MS: int(3_000, 100),
 
+    LLM_PROVIDER: z.enum(["openai", "fake"]).optional(),
+    LLM_BASE_URL: z.string().default("https://api.openai.com/v1"),
+    LLM_API_KEY: z.string().optional(),
+    LLM_MODEL: z.string().default("gpt-4o-mini"),
+    LLM_TIMEOUT_MS: int(30_000, 1000),
+    EXTRACT_BATCH_SIZE: int(10, 1, 200),
+    EXTRACT_CONCURRENCY: int(2, 1, 32),
+    INGEST_RATE_LIMIT_PER_MIN: int(120, 1, 100_000),
+    INGEST_RAW_RETENTION_DAYS: int(30, 0, 3650),
+
     WORKER_BATCH_SIZE: int(32, 1, 500),
     WORKER_CONCURRENCY: int(2, 1, 32),
     WORKER_POLL_MS: int(5_000, 100),
@@ -56,9 +66,16 @@ const schema = z
     JOB_MAX_ATTEMPTS: int(8, 1, 50),
     SWEEP_INTERVAL_MS: int(60_000, 1000),
   })
+  .transform((c) => ({
+    ...c,
+    LLM_PROVIDER: c.LLM_PROVIDER ?? (c.LLM_API_KEY ? ("openai" as const) : ("fake" as const)),
+  }))
   .superRefine((c, ctx) => {
     if (c.EMBEDDING_PROVIDER === "openai" && !c.EMBEDDING_API_KEY && c.EMBEDDING_BASE_URL.includes("api.openai.com")) {
       ctx.addIssue({ code: "custom", path: ["EMBEDDING_API_KEY"], message: "required for api.openai.com (or point EMBEDDING_BASE_URL at a local server)" });
+    }
+    if (c.LLM_PROVIDER === "openai" && !c.LLM_API_KEY && c.LLM_BASE_URL.includes("api.openai.com")) {
+      ctx.addIssue({ code: "custom", path: ["LLM_API_KEY"], message: "required for api.openai.com (or point LLM_BASE_URL at a local server or set LLM_PROVIDER=fake)" });
     }
     if (Boolean(c.TLS_CERT_FILE) !== Boolean(c.TLS_KEY_FILE)) {
       ctx.addIssue({ code: "custom", path: ["TLS_CERT_FILE"], message: "set both TLS_CERT_FILE and TLS_KEY_FILE, or neither" });

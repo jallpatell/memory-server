@@ -1,9 +1,14 @@
 import { loadConfig } from "./config.js";
 import { assertSchemaCompatible, createPool } from "./db.js";
 import { createEmbedder } from "./embedding.js";
+import { AuditRecorder, ExportService, ForgetService, KeyRotationService } from "./governance.js";
 import { buildApp } from "./http.js";
+import { IngestService } from "./ingest.js";
 import { createLogger } from "./log.js";
+import { MetricsRegistry, UsageMeter } from "./metrics.js";
+import { withTenantTx } from "./rls.js";
 import { MemoryStore } from "./store.js";
+import { TrustEvaluator } from "./trust.js";
 
 const config = loadConfig();
 const log = createLogger(config.LOG_LEVEL);
@@ -12,8 +17,46 @@ const embedder = createEmbedder(config);
 
 await assertSchemaCompatible(pool, config.EMBEDDING_DIM);
 
-const store = new MemoryStore({ pool, embedder, log, queryTimeoutMs: config.EMBEDDING_QUERY_TIMEOUT_MS });
-const app = await buildApp({ config, pool, store, embedder, log });
+const metrics = new MetricsRegistry();
+const usageMeter = new UsageMeter();
+const audit = new AuditRecorder();
+const trustEvaluator = new TrustEvaluator();
+const ingestService = new IngestService({
+  pool,
+  log,
+  maxBatchesPerWindow: config.INGEST_RATE_LIMIT_PER_MIN,
+  maxMessagesPerWindow: config.INGEST_RATE_LIMIT_PER_MIN * 20,
+});
+const forgetService = new ForgetService({ pool, audit, useRls: true });
+const exportService = new ExportService({ pool, audit, useRls: true });
+const keyRotationService = new KeyRotationService({ pool, audit });
+
+const store = new MemoryStore({
+  pool,
+  embedder,
+  log,
+  queryTimeoutMs: config.EMBEDDING_QUERY_TIMEOUT_MS,
+  withTenant: withTenantTx,
+  metrics: {
+    observeSearchLatency: (ms, status) => metrics.recordSearch(ms / 1000, "hybrid", status),
+  },
+});
+
+const app = await buildApp({
+  config,
+  pool,
+  store,
+  embedder,
+  log,
+  ingestService,
+  audit,
+  metrics,
+  usageMeter,
+  trustEvaluator,
+  forgetService,
+  exportService,
+  keyRotationService,
+});
 
 let shuttingDown = false;
 async function shutdown(signal: string): Promise<void> {
@@ -44,4 +87,13 @@ process.on("unhandledRejection", (err) => {
 });
 
 await app.listen({ host: config.HOST, port: config.PORT });
-log.info({ host: config.HOST, port: config.PORT, tls: Boolean(config.TLS_CERT_FILE), embeddingModel: embedder.model }, "memory-server listening");
+log.info(
+  {
+    host: config.HOST,
+    port: config.PORT,
+    tls: Boolean(config.TLS_CERT_FILE),
+    embeddingModel: embedder.model,
+    llmProvider: config.LLM_PROVIDER,
+  },
+  "memory-server listening",
+);

@@ -5,6 +5,7 @@ export default defineConfig({
   resolve: {
     alias: {
       "@memory/sdk": fileURLToPath(new URL("./packages/sdk/src/index.ts", import.meta.url)),
+      "@memory/eval": fileURLToPath(new URL("./packages/eval/src/index.ts", import.meta.url)),
     },
   },
   test: {

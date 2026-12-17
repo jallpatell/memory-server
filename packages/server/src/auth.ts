@@ -9,6 +9,9 @@ export interface Principal {
   keyId: string;
   keyName: string;
   scopes: Scope[];
+  orgId?: string | null;
+  projectId?: string | null;
+  userId?: string | null;
 }
 
 export function requireScope(p: Principal, scope: Scope): void {
@@ -76,7 +79,12 @@ export class Authenticator {
     if (hit && hit.expires > Date.now()) return hit.principal;
 
     const { rows } = await this.pool.query(
-      "SELECT id, tenant_id, name, scopes FROM api_keys WHERE key_hash = $1 AND revoked_at IS NULL",
+      `SELECT k.id, k.tenant_id, k.name, k.scopes, k.expires_at, t.org_id, t.project_id
+         FROM api_keys k
+         JOIN tenants t ON t.id = k.tenant_id
+        WHERE k.key_hash = $1
+          AND k.revoked_at IS NULL
+          AND (k.expires_at IS NULL OR k.expires_at > now())`,
       [hash],
     );
     const row = rows[0];
@@ -84,11 +92,33 @@ export class Authenticator {
       this.cache.delete(id);
       throw new UnauthorizedError("invalid or revoked API key");
     }
-    const principal: Principal = { tenantId: row.tenant_id, keyId: row.id, keyName: row.name, scopes: row.scopes };
-    this.cache.set(id, { principal, expires: Date.now() + this.ttlMs });
+    const principal: Principal = {
+      tenantId: row.tenant_id,
+      keyId: row.id,
+      keyName: row.name,
+      scopes: row.scopes,
+      orgId: (row.org_id as string | null) ?? null,
+      projectId: (row.project_id as string | null) ?? null,
+    };
+    const now = Date.now();
+    const keyExpMs = row.expires_at ? new Date(row.expires_at as string | Date).getTime() : Number.POSITIVE_INFINITY;
+    this.cache.set(id, { principal, expires: Math.min(now + this.ttlMs, keyExpMs) });
     if (this.cache.size > 5_000) this.cache.delete(this.cache.keys().next().value as string);
     this.touch(principal.keyId);
     return principal;
+  }
+
+  /** Evict cached principals matching a rotated or revoked key id. */
+  invalidateKey(keyId: string): void {
+    for (const [id, entry] of this.cache) {
+      if (entry.principal.keyId === keyId) {
+        this.cache.delete(id);
+      }
+    }
+  }
+
+  clearCache(): void {
+    this.cache.clear();
   }
 
   /** Record last_used_at at most once a minute per key, fire-and-forget. */
