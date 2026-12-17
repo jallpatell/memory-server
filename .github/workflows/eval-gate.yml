@@ -1,0 +1,46 @@
+name: Eval Gate
+
+on:
+  pull_request:
+    paths:
+      - "packages/eval/**"
+      - "packages/server/src/**"
+      - "packages/sdk/**"
+      - "scripts/eval-gate.sh"
+      - ".github/workflows/eval-gate.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "packages/eval/**"
+      - "packages/server/src/**"
+      - "packages/sdk/**"
+      - "scripts/eval-gate.sh"
+      - ".github/workflows/eval-gate.yml"
+
+jobs:
+  offline-eval-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run deterministic offline eval gate
+        run: bash scripts/eval-gate.sh
+
+      - name: Upload eval artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-gate-report
+          path: packages/eval/.eval-results/ci-gate/
+          if-no-files-found: ignore

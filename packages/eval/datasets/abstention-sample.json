@@ -1,0 +1,80 @@
+{
+  "questions": [
+    {
+      "id": "abs-1",
+      "benchmark": "abstention",
+      "category": "abstention",
+      "query": "What is the user's passport expiration year?",
+      "questionDate": "2026-06-15T10:00:00Z",
+      "goldAnswer": "Not mentioned",
+      "isAbstention": true,
+      "goldEvidenceSessionIds": [],
+      "sessions": [
+        {
+          "sessionId": "abs-s1",
+          "timestamp": "2026-04-05T10:00:00Z",
+          "turns": [
+            { "role": "user", "content": "I am planning a weekend train trip to Montreal next summer." }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "abs-2",
+      "benchmark": "abstention",
+      "category": "abstention",
+      "query": "Which dental insurance provider does the user have?",
+      "questionDate": "2026-06-15T10:00:00Z",
+      "goldAnswer": "Not mentioned",
+      "isAbstention": true,
+      "goldEvidenceSessionIds": [],
+      "sessions": [
+        {
+          "sessionId": "abs-s2",
+          "timestamp": "2026-04-08T10:00:00Z",
+          "turns": [
+            { "role": "user", "content": "I scheduled a routine teeth cleaning for Tuesday morning." }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "abs-3",
+      "benchmark": "abstention",
+      "category": "answerable",
+      "query": "Which tea does the user drink before bed?",
+      "questionDate": "2026-06-15T10:00:00Z",
+      "goldAnswer": "chamomile tea",
+      "isAbstention": false,
+      "goldEvidenceSessionIds": ["abs-s3"],
+      "sessions": [
+        {
+          "sessionId": "abs-s3",
+          "timestamp": "2026-05-02T21:00:00Z",
+          "turns": [
+            { "role": "user", "content": "I always drink a cup of chamomile tea before bed to wind down." }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "abs-4",
+      "benchmark": "abstention",
+      "category": "answerable",
+      "query": "What instrument does the user play on weekends?",
+      "questionDate": "2026-06-15T10:00:00Z",
+      "goldAnswer": "cello",
+      "isAbstention": false,
+      "goldEvidenceSessionIds": ["abs-s4"],
+      "sessions": [
+        {
+          "sessionId": "abs-s4",
+          "timestamp": "2026-05-06T16:00:00Z",
+          "turns": [
+            { "role": "user", "content": "I play cello in a community string quartet on weekends." }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,97 @@
+{
+  "questions": [
+    {
+      "id": "meme-cascade-1",
+      "benchmark": "meme-dependency",
+      "category": "cascade",
+      "query": "Given the database migration, which backup mechanism should the deployment use now?",
+      "questionDate": "2026-06-15T10:00:00Z",
+      "goldAnswer": "pgBackRest WAL archiving",
+      "isAbstention": false,
+      "goldEvidenceSessionIds": ["meme-c1-s1", "meme-c1-s2"],
+      "sessions": [
+        {
+          "sessionId": "meme-c1-s1",
+          "timestamp": "2026-03-01T10:00:00Z",
+          "turns": [
+            { "role": "user", "content": "Rule: When the primary database is MySQL we use xtrabackup; when the primary database is PostgreSQL we use pgBackRest WAL archiving." },
+            { "role": "assistant", "content": "Understood: backup mechanism depends on the active primary database." }
+          ]
+        },
+        {
+          "sessionId": "meme-c1-s2",
+          "timestamp": "2026-05-15T10:00:00Z",
+          "turns": [
+            { "role": "user", "content": "We switched our primary database from MySQL to PostgreSQL today, so our deployment now uses pgBackRest WAL archiving." },
+            { "role": "assistant", "content": "Got it, pgBackRest WAL archiving is now active for PostgreSQL." }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "meme-cascade-2",
+      "benchmark": "meme-dependency",
+      "category": "cascade",
+      "query": "Since the Kyoto conference was postponed to October, which month should the hotel reservation cover?",
+      "questionDate": "2026-06-15T10:00:00Z",
+      "goldAnswer": "October",
+      "isAbstention": false,
+      "goldEvidenceSessionIds": ["meme-c2-s1", "meme-c2-s2"],
+      "sessions": [
+        {
+          "sessionId": "meme-c2-s1",
+          "timestamp": "2026-04-01T10:00:00Z",
+          "turns": [
+            { "role": "user", "content": "My Kyoto hotel reservation always follows the Kyoto conference schedule." }
+          ]
+        },
+        {
+          "sessionId": "meme-c2-s2",
+          "timestamp": "2026-05-20T10:00:00Z",
+          "turns": [
+            { "role": "user", "content": "The Kyoto conference moved from July to October, so the hotel reservation must cover October." }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "meme-absence-1",
+      "benchmark": "meme-dependency",
+      "category": "absence",
+      "query": "Which emergency contact phone number did the user configure for pager alerts?",
+      "questionDate": "2026-06-15T10:00:00Z",
+      "goldAnswer": "Not provided",
+      "isAbstention": true,
+      "goldEvidenceSessionIds": [],
+      "sessions": [
+        {
+          "sessionId": "meme-a1-s1",
+          "timestamp": "2026-05-01T10:00:00Z",
+          "turns": [
+            { "role": "user", "content": "We set up pager alert rules for high latency, but have not added an emergency contact phone number yet." },
+            { "role": "assistant", "content": "Okay, alert rules are ready whenever you supply an emergency contact." }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "meme-absence-2",
+      "benchmark": "meme-dependency",
+      "category": "absence",
+      "query": "What TLS certificate fingerprint did the user install on the staging load balancer?",
+      "questionDate": "2026-06-15T10:00:00Z",
+      "goldAnswer": "Not provided",
+      "isAbstention": true,
+      "goldEvidenceSessionIds": [],
+      "sessions": [
+        {
+          "sessionId": "meme-a2-s1",
+          "timestamp": "2026-05-10T10:00:00Z",
+          "turns": [
+            { "role": "user", "content": "We provisioned the staging load balancer DNS record and will install TLS certificates later." }
+          ]
+        }
+      ]
+    }
+  ]
+}
