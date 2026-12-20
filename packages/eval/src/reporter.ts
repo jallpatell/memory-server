@@ -13,6 +13,7 @@ export function formatMarkdownReport(summary: EvalRunSummary): string {
   lines.push(`# Memory Server Evaluation Report (${manifest.runId})`);
   lines.push("");
   lines.push(`- **Created:** ${manifest.createdAt}`);
+  lines.push(`- **Result Schema:** \`v${manifest.resultSchemaVersion}\``);
   lines.push(`- **Mode:** \`${manifest.protocol.mode}\` | **Protocol:** \`v${manifest.protocol.protocolVersion}\` | **Config Hash:** \`${manifest.configHash}\``);
   lines.push(`- **Answer Model:** \`${manifest.protocol.answerModel}\` | **Judge Model:** \`${manifest.protocol.judgeModel}\` | **Embedder:** \`${manifest.protocol.embedderModel}\` (dim=${manifest.protocol.embeddingDim})`);
   lines.push(`- **Token Budget:** ${manifest.protocol.tokenBudget} | **Max Full-Context Tokens:** ${manifest.protocol.maxContextTokens}`);
