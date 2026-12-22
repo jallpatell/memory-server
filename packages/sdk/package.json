@@ -5,7 +5,12 @@
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
-  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
+    "./integrations/langchain": { "types": "./dist/integrations/langchain.d.ts", "import": "./dist/integrations/langchain.js" },
+    "./integrations/vercel-ai": { "types": "./dist/integrations/vercel-ai.d.ts", "import": "./dist/integrations/vercel-ai.js" },
+    "./integrations/openai-agents": { "types": "./dist/integrations/openai-agents.d.ts", "import": "./dist/integrations/openai-agents.js" }
+  },
   "files": ["dist"],
   "engines": { "node": ">=20.3" },
   "scripts": { "build": "tsc -p tsconfig.json" },
