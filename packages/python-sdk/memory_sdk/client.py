@@ -16,15 +16,24 @@ import uuid
 from .errors import MemoryApiError, MemoryConflictError
 from .models import (
     AuditPage,
+    EntityDetail,
+    EntityListPage,
     ForgetResult,
+    ImportResult,
     IngestBatch,
     IngestResult,
     ListPage,
     Memory,
+    MergeEntitiesResult,
     PutResult,
     Revision,
     RotateKeyResult,
+    ScopeGrant,
     SearchResult,
+    SplitEntityResult,
+    TenantQuota,
+    Webhook,
+    WhyNotResult,
 )
 
 RETRYABLE_STATUS = frozenset({408, 429, 500, 502, 503, 504})
@@ -189,6 +198,10 @@ def _build_search_body(
     include_quarantined: Optional[bool] = None,
     explain: Optional[bool] = None,
     filters: Optional[dict[str, Any]] = None,
+    rerank: Optional[bool] = None,
+    recent_turns: Optional[list[dict[str, Any]]] = None,
+    scopes: Optional[list[str]] = None,
+    entity_ids: Optional[list[str]] = None,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {"namespace": namespace, "query": query}
     if limit is not None:
@@ -213,6 +226,14 @@ def _build_search_body(
         body["explain"] = explain
     if filters is not None:
         body["filters"] = filters
+    if rerank is not None:
+        body["rerank"] = rerank
+    if recent_turns is not None:
+        body["recentTurns"] = recent_turns
+    if scopes is not None:
+        body["scopes"] = scopes
+    if entity_ids is not None:
+        body["entityIds"] = entity_ids
     return body
 
 
@@ -456,6 +477,10 @@ class MemoryClient(_BaseClient):
         include_quarantined: Optional[bool] = None,
         explain: Optional[bool] = None,
         filters: Optional[dict[str, Any]] = None,
+        rerank: Optional[bool] = None,
+        recent_turns: Optional[list[dict[str, Any]]] = None,
+        scopes: Optional[list[str]] = None,
+        entity_ids: Optional[list[str]] = None,
     ) -> SearchResult:
         body = _build_search_body(
             namespace,
@@ -471,8 +496,55 @@ class MemoryClient(_BaseClient):
             include_quarantined=include_quarantined,
             explain=explain,
             filters=filters,
+            rerank=rerank,
+            recent_turns=recent_turns,
+            scopes=scopes,
+            entity_ids=entity_ids,
         )
         _, _, data = self._request("POST", "/v1/search", body=body)
+        return SearchResult.from_dict(data)
+
+    def assemble_context(
+        self,
+        namespace: str,
+        query: str,
+        *,
+        limit: Optional[int] = None,
+        min_similarity: Optional[float] = None,
+        as_of: Optional[str] = None,
+        time_range: Optional[dict[str, str]] = None,
+        weights: Optional[dict[str, float]] = None,
+        token_budget: Optional[int] = None,
+        assemble_context: Optional[bool] = True,
+        abstention_threshold: Optional[float] = None,
+        include_quarantined: Optional[bool] = None,
+        explain: Optional[bool] = None,
+        filters: Optional[dict[str, Any]] = None,
+        rerank: Optional[bool] = None,
+        recent_turns: Optional[list[dict[str, Any]]] = None,
+        scopes: Optional[list[str]] = None,
+        entity_ids: Optional[list[str]] = None,
+    ) -> SearchResult:
+        body = _build_search_body(
+            namespace,
+            query,
+            limit=limit,
+            min_similarity=min_similarity,
+            as_of=as_of,
+            time_range=time_range,
+            weights=weights,
+            token_budget=token_budget,
+            assemble_context=assemble_context,
+            abstention_threshold=abstention_threshold,
+            include_quarantined=include_quarantined,
+            explain=explain,
+            filters=filters,
+            rerank=rerank,
+            recent_turns=recent_turns,
+            scopes=scopes,
+            entity_ids=entity_ids,
+        )
+        _, _, data = self._request("POST", "/v1/context", body=body)
         return SearchResult.from_dict(data)
 
     def ingest_messages(
@@ -575,6 +647,251 @@ class MemoryClient(_BaseClient):
             body["newKeyExpiresInSeconds"] = new_key_expires_in_seconds
         _, _, data = self._request("POST", "/v1/keys/rotate", body=body)
         return RotateKeyResult.from_dict(data)
+
+    # ---- M2 Entities, Explain, Scopes, Quotas, Webhooks, Import --------------------------
+
+    def list_entities(
+        self,
+        *,
+        namespace: Optional[str] = None,
+        entity_type: Optional[str] = None,
+        query: Optional[str] = None,
+        limit: Optional[int] = None,
+        after: Optional[str] = None,
+    ) -> EntityListPage:
+        _, _, data = self._request(
+            "GET",
+            "/v1/entities",
+            query={"namespace": namespace, "type": entity_type, "q": query, "limit": limit, "after": after},
+        )
+        return EntityListPage.from_dict(data)
+
+    def get_entity(
+        self,
+        entity_id: str,
+        *,
+        include_quarantined: Optional[bool] = None,
+        limit: Optional[int] = None,
+    ) -> Optional[EntityDetail]:
+        query: dict[str, Any] = {"limit": limit}
+        if include_quarantined is not None:
+            query["includeQuarantined"] = "true" if include_quarantined else "false"
+        try:
+            _, _, data = self._request("GET", f"/v1/entities/{_enc(entity_id)}", query=query)
+            return EntityDetail.from_dict(data)
+        except MemoryApiError as err:
+            if err.status == 404:
+                return None
+            raise
+
+    def merge_entities(
+        self,
+        target_entity_id: str,
+        *,
+        source_entity_id: Optional[str] = None,
+        source_entity_ids: Optional[list[str]] = None,
+        reason: Optional[str] = None,
+    ) -> MergeEntitiesResult:
+        body: dict[str, Any] = {}
+        if source_entity_id is not None:
+            body["sourceEntityId"] = source_entity_id
+        if source_entity_ids is not None:
+            body["sourceEntityIds"] = source_entity_ids
+        if reason is not None:
+            body["reason"] = reason
+        _, _, data = self._request("POST", f"/v1/entities/{_enc(target_entity_id)}/merge", body=body)
+        return MergeEntitiesResult.from_dict(data)
+
+    def split_entity(
+        self,
+        entity_id: str,
+        new_canonical_name: Optional[str] = None,
+        *,
+        merge_id: Optional[str] = None,
+        source_entity_id: Optional[str] = None,
+        new_type: Optional[str] = None,
+        aliases: Optional[list[str]] = None,
+        memory_ids: Optional[list[str]] = None,
+        profile: Optional[str] = None,
+    ) -> SplitEntityResult:
+        body: dict[str, Any] = {}
+        if merge_id is not None:
+            body["mergeId"] = merge_id
+        if source_entity_id is not None:
+            body["sourceEntityId"] = source_entity_id
+        if new_canonical_name is not None:
+            body["newCanonicalName"] = new_canonical_name
+        if new_type is not None:
+            body["type"] = new_type
+        if aliases is not None:
+            body["aliases"] = aliases
+        if memory_ids is not None:
+            body["memoryIds"] = memory_ids
+        if profile is not None:
+            body["profile"] = profile
+        _, _, data = self._request("POST", f"/v1/entities/{_enc(entity_id)}/split", body=body)
+        return SplitEntityResult.from_dict(data)
+
+    def why_not(
+        self,
+        namespace: str,
+        query: str,
+        memory_key: str,
+        *,
+        as_of: Optional[str] = None,
+        min_similarity: Optional[float] = None,
+        abstention_threshold: Optional[float] = None,
+        include_quarantined: Optional[bool] = None,
+        filters: Optional[dict[str, Any]] = None,
+    ) -> WhyNotResult:
+        body: dict[str, Any] = {"namespace": namespace, "query": query, "memoryKey": memory_key}
+        if as_of is not None:
+            body["asOf"] = as_of
+        if min_similarity is not None:
+            body["minSimilarity"] = min_similarity
+        if abstention_threshold is not None:
+            body["abstentionThreshold"] = abstention_threshold
+        if include_quarantined is not None:
+            body["includeQuarantined"] = include_quarantined
+        if filters is not None:
+            body["filters"] = filters
+        _, _, data = self._request("POST", "/v1/search/why-not", body=body)
+        return WhyNotResult.from_dict(data)
+
+    def grant_scope(
+        self,
+        subject_type: str,
+        subject_id: str,
+        scope_type: str,
+        scope_id: str,
+        permission: str = "read",
+    ) -> ScopeGrant:
+        body = {
+            "subjectType": subject_type,
+            "subjectId": subject_id,
+            "scopeType": scope_type,
+            "scopeId": scope_id,
+            "permission": permission,
+        }
+        _, _, data = self._request("POST", "/v1/scopes/grants", body=body)
+        grant_obj = data.get("grant") if isinstance(data, dict) and isinstance(data.get("grant"), dict) else data
+        return ScopeGrant.from_dict(grant_obj)
+
+    def list_scope_grants(
+        self,
+        *,
+        subject_type: Optional[str] = None,
+        subject_id: Optional[str] = None,
+        scope_type: Optional[str] = None,
+        scope_id: Optional[str] = None,
+    ) -> list[ScopeGrant]:
+        _, _, data = self._request(
+            "GET",
+            "/v1/scopes/grants",
+            query={
+                "subjectType": subject_type,
+                "subjectId": subject_id,
+                "scopeType": scope_type,
+                "scopeId": scope_id,
+            },
+        )
+        raw = data if isinstance(data, list) else (data.get("items") if data.get("items") is not None else data.get("grants"))
+        return [ScopeGrant.from_dict(g) for g in (raw or [])]
+
+    def revoke_scope_grant(self, grant_id: str) -> bool:
+        try:
+            self._request("DELETE", f"/v1/scopes/grants/{_enc(grant_id)}")
+            return True
+        except MemoryApiError as err:
+            if err.status == 404:
+                return False
+            raise
+
+    def get_quota(self) -> TenantQuota:
+        _, _, data = self._request("GET", "/v1/quotas")
+        return TenantQuota.from_dict(data)
+
+    def update_quota(
+        self,
+        *,
+        plan_name: Optional[str] = None,
+        max_memories: Optional[int] = None,
+        max_monthly_tokens: Optional[int] = None,
+        max_qps: Optional[int] = None,
+        llm_spend_cap_micros: Optional[int] = None,
+        pii_policy: Optional[str] = None,
+    ) -> TenantQuota:
+        body: dict[str, Any] = {}
+        if plan_name is not None:
+            body["planName"] = plan_name
+        if max_memories is not None:
+            body["maxMemories"] = max_memories
+        if max_monthly_tokens is not None:
+            body["maxMonthlyTokens"] = max_monthly_tokens
+        if max_qps is not None:
+            body["maxQps"] = max_qps
+        if llm_spend_cap_micros is not None:
+            body["llmSpendCapMicros"] = llm_spend_cap_micros
+        if pii_policy is not None:
+            body["piiPolicy"] = pii_policy
+        _, _, data = self._request("PUT", "/v1/quotas", body=body)
+        return TenantQuota.from_dict(data)
+
+    def create_webhook(
+        self,
+        url: str,
+        events: list[str],
+        *,
+        secret: Optional[str] = None,
+        enabled: Optional[bool] = None,
+    ) -> Webhook:
+        body: dict[str, Any] = {"url": url, "events": events}
+        if secret is not None:
+            body["secret"] = secret
+        if enabled is not None:
+            body["enabled"] = enabled
+        _, _, data = self._request("POST", "/v1/webhooks", body=body)
+        return Webhook.from_dict(data)
+
+    def list_webhooks(self) -> list[Webhook]:
+        _, _, data = self._request("GET", "/v1/webhooks")
+        raw = data if isinstance(data, list) else (data.get("items") if data.get("items") is not None else data.get("webhooks"))
+        return [Webhook.from_dict(w) for w in (raw or [])]
+
+    def delete_webhook(self, webhook_id: str) -> bool:
+        try:
+            self._request("DELETE", f"/v1/webhooks/{_enc(webhook_id)}")
+            return True
+        except MemoryApiError as err:
+            if err.status == 404:
+                return False
+            raise
+
+    def import_memories(
+        self,
+        namespace: str,
+        format: str,
+        data: str | list[dict[str, Any]],
+        *,
+        dry_run: Optional[bool] = None,
+        continue_on_error: Optional[bool] = None,
+    ) -> ImportResult:
+        resolved_fmt = "auto" if format == "json" else format
+        body: dict[str, Any] = {"namespace": namespace, "format": resolved_fmt}
+        if isinstance(data, str):
+            body["jsonl"] = data
+        elif resolved_fmt == "mem0":
+            body["memories"] = data
+        elif resolved_fmt == "zep":
+            body["facts"] = data
+        else:
+            body["records"] = data
+        if dry_run is not None:
+            body["dryRun"] = dry_run
+        if continue_on_error is not None:
+            body["continueOnError"] = continue_on_error
+        _, _, resp = self._request("POST", "/v1/import", body=body)
+        return ImportResult.from_dict(resp)
 
 
 class AsyncMemoryClient(_BaseClient):
@@ -764,6 +1081,10 @@ class AsyncMemoryClient(_BaseClient):
         include_quarantined: Optional[bool] = None,
         explain: Optional[bool] = None,
         filters: Optional[dict[str, Any]] = None,
+        rerank: Optional[bool] = None,
+        recent_turns: Optional[list[dict[str, Any]]] = None,
+        scopes: Optional[list[str]] = None,
+        entity_ids: Optional[list[str]] = None,
     ) -> SearchResult:
         body = _build_search_body(
             namespace,
@@ -779,8 +1100,55 @@ class AsyncMemoryClient(_BaseClient):
             include_quarantined=include_quarantined,
             explain=explain,
             filters=filters,
+            rerank=rerank,
+            recent_turns=recent_turns,
+            scopes=scopes,
+            entity_ids=entity_ids,
         )
         _, _, data = await self._request("POST", "/v1/search", body=body)
+        return SearchResult.from_dict(data)
+
+    async def assemble_context(
+        self,
+        namespace: str,
+        query: str,
+        *,
+        limit: Optional[int] = None,
+        min_similarity: Optional[float] = None,
+        as_of: Optional[str] = None,
+        time_range: Optional[dict[str, str]] = None,
+        weights: Optional[dict[str, float]] = None,
+        token_budget: Optional[int] = None,
+        assemble_context: Optional[bool] = True,
+        abstention_threshold: Optional[float] = None,
+        include_quarantined: Optional[bool] = None,
+        explain: Optional[bool] = None,
+        filters: Optional[dict[str, Any]] = None,
+        rerank: Optional[bool] = None,
+        recent_turns: Optional[list[dict[str, Any]]] = None,
+        scopes: Optional[list[str]] = None,
+        entity_ids: Optional[list[str]] = None,
+    ) -> SearchResult:
+        body = _build_search_body(
+            namespace,
+            query,
+            limit=limit,
+            min_similarity=min_similarity,
+            as_of=as_of,
+            time_range=time_range,
+            weights=weights,
+            token_budget=token_budget,
+            assemble_context=assemble_context,
+            abstention_threshold=abstention_threshold,
+            include_quarantined=include_quarantined,
+            explain=explain,
+            filters=filters,
+            rerank=rerank,
+            recent_turns=recent_turns,
+            scopes=scopes,
+            entity_ids=entity_ids,
+        )
+        _, _, data = await self._request("POST", "/v1/context", body=body)
         return SearchResult.from_dict(data)
 
     async def ingest_messages(
@@ -883,3 +1251,248 @@ class AsyncMemoryClient(_BaseClient):
             body["newKeyExpiresInSeconds"] = new_key_expires_in_seconds
         _, _, data = await self._request("POST", "/v1/keys/rotate", body=body)
         return RotateKeyResult.from_dict(data)
+
+    # ---- M2 Entities, Explain, Scopes, Quotas, Webhooks, Import --------------------------
+
+    async def list_entities(
+        self,
+        *,
+        namespace: Optional[str] = None,
+        entity_type: Optional[str] = None,
+        query: Optional[str] = None,
+        limit: Optional[int] = None,
+        after: Optional[str] = None,
+    ) -> EntityListPage:
+        _, _, data = await self._request(
+            "GET",
+            "/v1/entities",
+            query={"namespace": namespace, "type": entity_type, "q": query, "limit": limit, "after": after},
+        )
+        return EntityListPage.from_dict(data)
+
+    async def get_entity(
+        self,
+        entity_id: str,
+        *,
+        include_quarantined: Optional[bool] = None,
+        limit: Optional[int] = None,
+    ) -> Optional[EntityDetail]:
+        query: dict[str, Any] = {"limit": limit}
+        if include_quarantined is not None:
+            query["includeQuarantined"] = "true" if include_quarantined else "false"
+        try:
+            _, _, data = await self._request("GET", f"/v1/entities/{_enc(entity_id)}", query=query)
+            return EntityDetail.from_dict(data)
+        except MemoryApiError as err:
+            if err.status == 404:
+                return None
+            raise
+
+    async def merge_entities(
+        self,
+        target_entity_id: str,
+        *,
+        source_entity_id: Optional[str] = None,
+        source_entity_ids: Optional[list[str]] = None,
+        reason: Optional[str] = None,
+    ) -> MergeEntitiesResult:
+        body: dict[str, Any] = {}
+        if source_entity_id is not None:
+            body["sourceEntityId"] = source_entity_id
+        if source_entity_ids is not None:
+            body["sourceEntityIds"] = source_entity_ids
+        if reason is not None:
+            body["reason"] = reason
+        _, _, data = await self._request("POST", f"/v1/entities/{_enc(target_entity_id)}/merge", body=body)
+        return MergeEntitiesResult.from_dict(data)
+
+    async def split_entity(
+        self,
+        entity_id: str,
+        new_canonical_name: Optional[str] = None,
+        *,
+        merge_id: Optional[str] = None,
+        source_entity_id: Optional[str] = None,
+        new_type: Optional[str] = None,
+        aliases: Optional[list[str]] = None,
+        memory_ids: Optional[list[str]] = None,
+        profile: Optional[str] = None,
+    ) -> SplitEntityResult:
+        body: dict[str, Any] = {}
+        if merge_id is not None:
+            body["mergeId"] = merge_id
+        if source_entity_id is not None:
+            body["sourceEntityId"] = source_entity_id
+        if new_canonical_name is not None:
+            body["newCanonicalName"] = new_canonical_name
+        if new_type is not None:
+            body["type"] = new_type
+        if aliases is not None:
+            body["aliases"] = aliases
+        if memory_ids is not None:
+            body["memoryIds"] = memory_ids
+        if profile is not None:
+            body["profile"] = profile
+        _, _, data = await self._request("POST", f"/v1/entities/{_enc(entity_id)}/split", body=body)
+        return SplitEntityResult.from_dict(data)
+
+    async def why_not(
+        self,
+        namespace: str,
+        query: str,
+        memory_key: str,
+        *,
+        as_of: Optional[str] = None,
+        min_similarity: Optional[float] = None,
+        abstention_threshold: Optional[float] = None,
+        include_quarantined: Optional[bool] = None,
+        filters: Optional[dict[str, Any]] = None,
+    ) -> WhyNotResult:
+        body: dict[str, Any] = {"namespace": namespace, "query": query, "memoryKey": memory_key}
+        if as_of is not None:
+            body["asOf"] = as_of
+        if min_similarity is not None:
+            body["minSimilarity"] = min_similarity
+        if abstention_threshold is not None:
+            body["abstentionThreshold"] = abstention_threshold
+        if include_quarantined is not None:
+            body["includeQuarantined"] = include_quarantined
+        if filters is not None:
+            body["filters"] = filters
+        _, _, data = await self._request("POST", "/v1/search/why-not", body=body)
+        return WhyNotResult.from_dict(data)
+
+    async def grant_scope(
+        self,
+        subject_type: str,
+        subject_id: str,
+        scope_type: str,
+        scope_id: str,
+        permission: str = "read",
+    ) -> ScopeGrant:
+        body = {
+            "subjectType": subject_type,
+            "subjectId": subject_id,
+            "scopeType": scope_type,
+            "scopeId": scope_id,
+            "permission": permission,
+        }
+        _, _, data = await self._request("POST", "/v1/scopes/grants", body=body)
+        grant_obj = data.get("grant") if isinstance(data, dict) and isinstance(data.get("grant"), dict) else data
+        return ScopeGrant.from_dict(grant_obj)
+
+    async def list_scope_grants(
+        self,
+        *,
+        subject_type: Optional[str] = None,
+        subject_id: Optional[str] = None,
+        scope_type: Optional[str] = None,
+        scope_id: Optional[str] = None,
+    ) -> list[ScopeGrant]:
+        _, _, data = await self._request(
+            "GET",
+            "/v1/scopes/grants",
+            query={
+                "subjectType": subject_type,
+                "subjectId": subject_id,
+                "scopeType": scope_type,
+                "scopeId": scope_id,
+            },
+        )
+        raw = data if isinstance(data, list) else (data.get("items") if data.get("items") is not None else data.get("grants"))
+        return [ScopeGrant.from_dict(g) for g in (raw or [])]
+
+    async def revoke_scope_grant(self, grant_id: str) -> bool:
+        try:
+            await self._request("DELETE", f"/v1/scopes/grants/{_enc(grant_id)}")
+            return True
+        except MemoryApiError as err:
+            if err.status == 404:
+                return False
+            raise
+
+    async def get_quota(self) -> TenantQuota:
+        _, _, data = await self._request("GET", "/v1/quotas")
+        return TenantQuota.from_dict(data)
+
+    async def update_quota(
+        self,
+        *,
+        plan_name: Optional[str] = None,
+        max_memories: Optional[int] = None,
+        max_monthly_tokens: Optional[int] = None,
+        max_qps: Optional[int] = None,
+        llm_spend_cap_micros: Optional[int] = None,
+        pii_policy: Optional[str] = None,
+    ) -> TenantQuota:
+        body: dict[str, Any] = {}
+        if plan_name is not None:
+            body["planName"] = plan_name
+        if max_memories is not None:
+            body["maxMemories"] = max_memories
+        if max_monthly_tokens is not None:
+            body["maxMonthlyTokens"] = max_monthly_tokens
+        if max_qps is not None:
+            body["maxQps"] = max_qps
+        if llm_spend_cap_micros is not None:
+            body["llmSpendCapMicros"] = llm_spend_cap_micros
+        if pii_policy is not None:
+            body["piiPolicy"] = pii_policy
+        _, _, data = await self._request("PUT", "/v1/quotas", body=body)
+        return TenantQuota.from_dict(data)
+
+    async def create_webhook(
+        self,
+        url: str,
+        events: list[str],
+        *,
+        secret: Optional[str] = None,
+        enabled: Optional[bool] = None,
+    ) -> Webhook:
+        body: dict[str, Any] = {"url": url, "events": events}
+        if secret is not None:
+            body["secret"] = secret
+        if enabled is not None:
+            body["enabled"] = enabled
+        _, _, data = await self._request("POST", "/v1/webhooks", body=body)
+        return Webhook.from_dict(data)
+
+    async def list_webhooks(self) -> list[Webhook]:
+        _, _, data = await self._request("GET", "/v1/webhooks")
+        raw = data if isinstance(data, list) else (data.get("items") if data.get("items") is not None else data.get("webhooks"))
+        return [Webhook.from_dict(w) for w in (raw or [])]
+
+    async def delete_webhook(self, webhook_id: str) -> bool:
+        try:
+            await self._request("DELETE", f"/v1/webhooks/{_enc(webhook_id)}")
+            return True
+        except MemoryApiError as err:
+            if err.status == 404:
+                return False
+            raise
+
+    async def import_memories(
+        self,
+        namespace: str,
+        format: str,
+        data: str | list[dict[str, Any]],
+        *,
+        dry_run: Optional[bool] = None,
+        continue_on_error: Optional[bool] = None,
+    ) -> ImportResult:
+        resolved_fmt = "auto" if format == "json" else format
+        body: dict[str, Any] = {"namespace": namespace, "format": resolved_fmt}
+        if isinstance(data, str):
+            body["jsonl"] = data
+        elif resolved_fmt == "mem0":
+            body["memories"] = data
+        elif resolved_fmt == "zep":
+            body["facts"] = data
+        else:
+            body["records"] = data
+        if dry_run is not None:
+            body["dryRun"] = dry_run
+        if continue_on_error is not None:
+            body["continueOnError"] = continue_on_error
+        _, _, resp = await self._request("POST", "/v1/import", body=body)
+        return ImportResult.from_dict(resp)
