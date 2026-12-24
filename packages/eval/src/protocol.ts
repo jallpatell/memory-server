@@ -2,10 +2,12 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import type { BenchmarkName, EvalProtocolConfig, LoadedBenchmarkDataset, RunManifest, SystemName } from "./types.js";
 
-export const EVAL_PROTOCOL_VERSION = "1.0.0";
+export const EVAL_PROTOCOL_VERSION = "1.1.0";
+export const EVAL_RESULT_SCHEMA_VERSION = "1.0.0";
 
 export const DEFAULT_OFFLINE_PROTOCOL: EvalProtocolConfig = {
   protocolVersion: EVAL_PROTOCOL_VERSION,
+  seed: 42,
   mode: "offline",
   answerModel: "fake-deterministic-answerer-v1",
   judgeModel: "fake-official-judge-v1",
@@ -46,7 +48,7 @@ export const DEFAULT_LIVE_PROTOCOL: EvalProtocolConfig = {
 
 export function createProtocolConfig(overrides: Partial<EvalProtocolConfig> = {}): EvalProtocolConfig {
   const base = overrides.mode === "live" ? DEFAULT_LIVE_PROTOCOL : DEFAULT_OFFLINE_PROTOCOL;
-  return {
+  const config = {
     ...base,
     ...overrides,
     promptVersions: {
@@ -58,6 +60,10 @@ export function createProtocolConfig(overrides: Partial<EvalProtocolConfig> = {}
       judge: { ...base.pricing.judge, ...overrides.pricing?.judge },
     },
   };
+  if (!Number.isSafeInteger(config.seed) || config.seed < 0) {
+    throw new RangeError("evaluation seed must be a non-negative safe integer");
+  }
+  return config;
 }
 
 export function hashProtocolConfig(config: EvalProtocolConfig): string {
@@ -90,20 +96,36 @@ export function buildRunManifest(params: {
   datasets: LoadedBenchmarkDataset[];
   cwd?: string;
 }): RunManifest {
+  const datasets = params.datasets.map((d) => ({
+    benchmark: d.benchmark,
+    sourcePath: d.sourcePath,
+    sha256: d.sha256,
+    count: d.benchmark === "extraction" ? (d.extractionSamples?.length ?? 0) : d.questions.length,
+    filteredOutCount: d.filteredOutCount,
+  }));
+  const resultSchemaVersion = EVAL_RESULT_SCHEMA_VERSION;
+  const configHash = createHash("sha256")
+    .update(
+      stableStringify({
+        protocol: params.protocol,
+        systems: params.systems,
+        benchmarks: params.benchmarks,
+        datasets: datasets.map(({ benchmark, sha256 }) => ({ benchmark, sha256 })),
+        resultSchemaVersion,
+      }),
+    )
+    .digest("hex")
+    .slice(0, 16);
+
   return {
     runId: params.runId,
     createdAt: new Date().toISOString(),
-    configHash: hashProtocolConfig(params.protocol),
+    configHash,
+    resultSchemaVersion,
     protocol: params.protocol,
     systems: params.systems,
     benchmarks: params.benchmarks,
-    datasets: params.datasets.map((d) => ({
-      benchmark: d.benchmark,
-      sourcePath: d.sourcePath,
-      sha256: d.sha256,
-      count: d.benchmark === "extraction" ? (d.extractionSamples?.length ?? 0) : d.questions.length,
-      filteredOutCount: d.filteredOutCount,
-    })),
+    datasets,
     gitCommit: tryReadGitCommit(params.cwd ?? process.cwd()),
   };
 }

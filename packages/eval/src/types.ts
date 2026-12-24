@@ -97,6 +97,7 @@ export interface ModelPricing {
 
 export interface EvalProtocolConfig {
   protocolVersion: string;
+  seed: number;
   mode: "offline" | "live";
   answerModel: string;
   judgeModel: string;
@@ -293,6 +294,7 @@ export interface RunManifest {
   runId: string;
   createdAt: string;
   configHash: string;
+  resultSchemaVersion: string;
   protocol: EvalProtocolConfig;
   systems: SystemName[];
   benchmarks: BenchmarkName[];

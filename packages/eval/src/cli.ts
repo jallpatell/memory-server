@@ -4,8 +4,13 @@ import { parseArgs } from "node:util";
 import {
   formatMarkdownReport,
   mcnemarExactTest,
+  runAllAblations,
+  runBeamBenchmark,
   runEvaluation,
   runM1VsM0Comparison,
+  runRepeatedTaskProceduralBenchmark,
+  runStateBenchEvaluation,
+  type BeamScaleTier,
   type BenchmarkName,
   type EvalRunSummary,
   type QuestionLogRecord,
@@ -134,7 +139,111 @@ async function main(): Promise<void> {
     return;
   }
 
-  process.stderr.write(`Unknown subcommand "${subcommand}". Use "run", "gate", or "compare".\n`);
+  if (subcommand === "beam") {
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        mode: { type: "string", default: "offline" },
+        scale: { type: "string" },
+        shards: { type: "string" },
+        "max-shards": { type: "string" },
+        "max-cost": { type: "string" },
+        "max-tokens": { type: "string" },
+        systems: { type: "string" },
+        dataset: { type: "string" },
+        cache: { type: "string" },
+        out: { type: "string", default: resolve(process.cwd(), "packages/eval/.eval-results/beam") },
+      },
+    });
+    const mode = values.mode === "live" ? "live" : "offline";
+    const scaleTier =
+      values.scale === "1M" || values.scale === "10M" || values.scale === "sample"
+        ? (values.scale as BeamScaleTier)
+        : undefined;
+    const result = await runBeamBenchmark({
+      protocol: { mode },
+      datasetPath: values.dataset,
+      scaleTier,
+      shardCount: values.shards ? Number(values.shards) : undefined,
+      systems: parseList<SystemName>(values.systems),
+      cachePath: values.cache,
+      outDir: values.out,
+      costControls: {
+        maxShards: values["max-shards"] ? Number(values["max-shards"]) : undefined,
+        maxCostUsd: values["max-cost"] ? Number(values["max-cost"]) : undefined,
+        maxApiTokens: values["max-tokens"] ? Number(values["max-tokens"]) : undefined,
+      },
+    });
+    process.stdout.write(result.reportMarkdown);
+    return;
+  }
+
+  if (subcommand === "task-bench") {
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        mode: { type: "string", default: "offline" },
+        dataset: { type: "string" },
+        systems: { type: "string" },
+        procedural: { type: "boolean", default: false },
+        trials: { type: "string" },
+        cache: { type: "string" },
+        out: { type: "string", default: resolve(process.cwd(), "packages/eval/.eval-results/task-bench") },
+      },
+    });
+    const mode = values.mode === "live" ? "live" : "offline";
+    if (values.procedural) {
+      const procRes = await runRepeatedTaskProceduralBenchmark({
+        protocol: { mode },
+        datasetPath: values.dataset,
+        trials: values.trials ? Number(values.trials) : 3,
+        cachePath: values.cache,
+        outDir: values.out,
+      });
+      process.stdout.write(procRes.reportMarkdown);
+      return;
+    }
+    const result = await runStateBenchEvaluation({
+      protocol: { mode },
+      datasetPath: values.dataset,
+      systems: parseList<SystemName>(values.systems),
+      cachePath: values.cache,
+      outDir: values.out,
+    });
+    process.stdout.write(result.reportMarkdown);
+    return;
+  }
+
+  if (subcommand === "ablations") {
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        mode: { type: "string", default: "offline" },
+        budgets: { type: "string" },
+        cache: { type: "string" },
+        out: { type: "string", default: resolve(process.cwd(), "packages/eval/.eval-results/ablations") },
+      },
+    });
+    const mode = values.mode === "live" ? "live" : "offline";
+    const budgets = values.budgets
+      ? values.budgets
+          .split(",")
+          .map((s) => Number(s.trim()))
+          .filter((n) => Number.isFinite(n) && n > 0)
+      : undefined;
+    const result = await runAllAblations({
+      protocol: { mode },
+      budgets,
+      cachePath: values.cache,
+      outDir: values.out,
+    });
+    process.stdout.write(result.reportMarkdown);
+    return;
+  }
+
+  process.stderr.write(
+    `Unknown subcommand "${subcommand}". Use "run", "gate", "m1-compare", "compare", "beam", "task-bench", or "ablations".\n`,
+  );
   process.exitCode = 2;
 }
 

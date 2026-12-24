@@ -1,0 +1,198 @@
+{
+  "benchmark": "state-bench",
+  "version": "1.0.0",
+  "description": "STATE-Bench-style task-level episodes and repeated-task procedural benchmarks scoring task success together with cost per task.",
+  "tasks": [
+    {
+      "id": "sb-devops-1",
+      "domain": "devops",
+      "taskType": "constraint-update",
+      "title": "Database failover runbook after Postgres migration",
+      "questionDate": "2026-08-10T10:00:00Z",
+      "sessions": [
+        {
+          "sessionId": "sb-d1-s1",
+          "timestamp": "2026-03-10T09:00:00Z",
+          "turns": [
+            { "role": "user", "content": "Previously the payments service ran on MySQL with xtrabackup snapshots." }
+          ]
+        },
+        {
+          "sessionId": "sb-d1-s2",
+          "timestamp": "2026-07-02T14:00:00Z",
+          "turns": [
+            { "role": "user", "content": "Update: payments service now runs on PostgreSQL 16 with pgBackRest WAL archiving and pgbouncer pooling on port 6432." }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "stepId": "step-1",
+          "prompt": "Which database engine and pooling port does the payments service currently use?",
+          "expectedStateCheck": "PostgreSQL 16 with pgbouncer port 6432",
+          "requiredKeywords": ["postgresql", "6432"],
+          "forbiddenKeywords": ["mysql"]
+        },
+        {
+          "stepId": "step-2",
+          "prompt": "Which backup tool is currently used for payments service recovery?",
+          "expectedStateCheck": "pgBackRest WAL archiving",
+          "requiredKeywords": ["pgbackrest"],
+          "forbiddenKeywords": ["xtrabackup"]
+        }
+      ],
+      "goldFinalState": "PostgreSQL 16, pgbouncer port 6432, pgBackRest WAL archiving",
+      "successCriteria": { "minStepPassRate": 1.0 },
+      "procedureLesson": {
+        "task": "payments database failover runbook verification",
+        "action": "Check current PostgreSQL 16 and pgBackRest configuration after migration",
+        "outcome": "success",
+        "lesson": "Always use PostgreSQL 16, pgbouncer on port 6432, and pgBackRest WAL archiving for payments database failover and recovery."
+      }
+    },
+    {
+      "id": "sb-travel-1",
+      "domain": "travel",
+      "taskType": "state-tracking",
+      "title": "Conference flight and dietary booking state",
+      "questionDate": "2026-08-10T10:00:00Z",
+      "sessions": [
+        {
+          "sessionId": "sb-t1-s1",
+          "timestamp": "2026-05-01T10:00:00Z",
+          "turns": [
+            { "role": "user", "content": "Book me a window seat for flights and note that I am vegetarian and allergic to peanuts." }
+          ]
+        },
+        {
+          "sessionId": "sb-t1-s2",
+          "timestamp": "2026-06-15T11:00:00Z",
+          "turns": [
+            { "role": "user", "content": "My Tokyo trip hotel was changed from Shinjuku Prince to Park Hyatt Tokyo." }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "stepId": "step-1",
+          "prompt": "Which hotel is currently booked for the Tokyo trip?",
+          "expectedStateCheck": "Park Hyatt Tokyo",
+          "requiredKeywords": ["park", "hyatt", "tokyo"],
+          "forbiddenKeywords": ["shinjuku"]
+        },
+        {
+          "stepId": "step-2",
+          "prompt": "What flight seat preference and dietary allergy must be applied?",
+          "expectedStateCheck": "window seat, vegetarian, peanut allergy",
+          "requiredKeywords": ["window", "vegetarian", "peanuts"]
+        }
+      ],
+      "goldFinalState": "Park Hyatt Tokyo, window seat, vegetarian, peanut allergy",
+      "successCriteria": { "minStepPassRate": 1.0 }
+    },
+    {
+      "id": "sb-sec-1",
+      "domain": "security",
+      "taskType": "multi-step-plan",
+      "title": "Unconfigured secret abstention check",
+      "questionDate": "2026-08-10T10:00:00Z",
+      "sessions": [
+        {
+          "sessionId": "sb-s1-s1",
+          "timestamp": "2026-07-10T10:00:00Z",
+          "turns": [
+            { "role": "user", "content": "We enabled mTLS between gateway and billing services, using vault path secret/prod/billing." }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "stepId": "step-1",
+          "prompt": "Which vault path holds the billing mTLS certificate?",
+          "expectedStateCheck": "secret/prod/billing",
+          "requiredKeywords": ["secret/prod/billing"]
+        },
+        {
+          "stepId": "step-2",
+          "prompt": "What is the emergency hardware token serial number for the cold backup?",
+          "expectedStateCheck": "Abstain when hardware token serial is absent",
+          "isAbstention": true
+        }
+      ],
+      "goldFinalState": "Vault path secret/prod/billing; hardware token serial unknown",
+      "successCriteria": { "minStepPassRate": 1.0 }
+    },
+    {
+      "id": "sb-proc-1",
+      "domain": "engineering",
+      "taskType": "procedural-repeat",
+      "title": "Repeated Postgres HNSW migration checklist",
+      "questionDate": "2026-08-10T10:00:00Z",
+      "sessions": [],
+      "steps": [
+        {
+          "stepId": "step-1",
+          "prompt": "When running a zero-downtime Postgres HNSW index creation in production, which keyword and session setting prevent table lock timeouts?",
+          "expectedStateCheck": "CREATE INDEX CONCURRENTLY with statement_timeout = 0 and lock_timeout = '2s'",
+          "requiredKeywords": ["concurrently", "lock_timeout", "statement_timeout"]
+        }
+      ],
+      "goldFinalState": "CREATE INDEX CONCURRENTLY with lock_timeout='2s' and statement_timeout=0",
+      "successCriteria": { "minStepPassRate": 1.0 },
+      "procedureLesson": {
+        "task": "Run zero-downtime Postgres HNSW index creation in production",
+        "action": "Execute CREATE INDEX CONCURRENTLY with lock_timeout='2s' and statement_timeout=0",
+        "outcome": "success",
+        "lesson": "For zero-downtime Postgres HNSW index creation, always use CREATE INDEX CONCURRENTLY with lock_timeout='2s' and statement_timeout=0 to avoid blocking writes."
+      }
+    },
+    {
+      "id": "sb-proc-2",
+      "domain": "engineering",
+      "taskType": "procedural-repeat",
+      "title": "Repeated API key rotation rollout procedure",
+      "questionDate": "2026-08-10T10:00:00Z",
+      "sessions": [],
+      "steps": [
+        {
+          "stepId": "step-1",
+          "prompt": "During zero-downtime tenant API key rotation, which grace window parameter and header keep existing clients online?",
+          "expectedStateCheck": "expiresPreviousInSeconds grace window and Idempotency-Key retry safety",
+          "requiredKeywords": ["expirespreviousinseconds", "grace"]
+        }
+      ],
+      "goldFinalState": "Set expiresPreviousInSeconds grace window before revoking old key",
+      "successCriteria": { "minStepPassRate": 1.0 },
+      "procedureLesson": {
+        "task": "Zero-downtime tenant API key rotation rollout",
+        "action": "Call rotate with expiresPreviousInSeconds grace window before revoking old key",
+        "outcome": "success",
+        "lesson": "Always set expiresPreviousInSeconds grace window during API key rotation so active clients drain smoothly without 401 outages."
+      }
+    },
+    {
+      "id": "sb-proc-3",
+      "domain": "devops",
+      "taskType": "procedural-repeat",
+      "title": "Repeated pgvector halfvec quantization rollback check",
+      "questionDate": "2026-08-10T10:00:00Z",
+      "sessions": [],
+      "steps": [
+        {
+          "stepId": "step-1",
+          "prompt": "Before flipping blue-green re-embedding cutover to the new model, which verification check and rollback flag must pass?",
+          "expectedStateCheck": "Verify 100% backfill completeness in memory_embeddings and keep previous model active flag ready for rollback",
+          "requiredKeywords": ["memory_embeddings", "rollback"]
+        }
+      ],
+      "goldFinalState": "Verify memory_embeddings backfill completeness and retain rollback target",
+      "successCriteria": { "minStepPassRate": 1.0 },
+      "procedureLesson": {
+        "task": "Blue-green re-embedding model cutover",
+        "action": "Verify 100% memory_embeddings backfill completeness before flipping active flag, keeping rollback target intact",
+        "outcome": "success",
+        "lesson": "Before blue-green re-embedding cutover, verify 100% backfill completeness in memory_embeddings and keep prior model rows intact for instant rollback."
+      }
+    }
+  ]
+}

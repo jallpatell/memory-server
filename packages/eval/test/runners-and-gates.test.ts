@@ -119,6 +119,7 @@ describe("runners, baselines, methodology & CI gates", () => {
         runId: "bad-run",
         createdAt: new Date().toISOString(),
         configHash: "abc",
+        resultSchemaVersion: "1.0.0",
         protocol,
         systems: ["plain-rag"], // missing full-context
         benchmarks: ["longmemeval-s"],

@@ -1,0 +1,185 @@
+{
+  "benchmark": "beam",
+  "scaleTier": "1M",
+  "targetTokens": 1000000,
+  "description": "Sharded BEAM scale sample dataset covering 1M and 10M scale needle-in-a-haystack, multi-hop, temporal-state, and abstention episodes.",
+  "shards": [
+    {
+      "shardId": "beam-1m-shard-0",
+      "scaleTier": "1M",
+      "targetTokens": 1000000,
+      "shardIndex": 0,
+      "totalShards": 4,
+      "questions": [
+        {
+          "id": "beam-1m-q1",
+          "benchmark": "longmemeval-s",
+          "category": "beam-1m-single-hop",
+          "query": "Which region and Kubernetes cluster name hosts the billing settlement service?",
+          "questionDate": "2026-08-01T10:00:00Z",
+          "goldAnswer": "eu-central-1 on cluster atlas-prod-eu",
+          "isAbstention": false,
+          "goldEvidenceSessionIds": ["beam-s1-ev"],
+          "sessions": [
+            {
+              "sessionId": "beam-s1-d1",
+              "timestamp": "2026-03-01T09:00:00Z",
+              "turns": [
+                { "role": "user", "content": "We evaluated coffee suppliers for the Berlin office pantry." },
+                { "role": "assistant", "content": "Dark roast beans from Hamburg were rated highest." }
+              ]
+            },
+            {
+              "sessionId": "beam-s1-ev",
+              "timestamp": "2026-04-12T14:30:00Z",
+              "turns": [
+                { "role": "user", "content": "Note for operations: the billing settlement service is deployed in eu-central-1 on cluster atlas-prod-eu." },
+                { "role": "assistant", "content": "Recorded that billing settlement runs in eu-central-1 on atlas-prod-eu." }
+              ]
+            },
+            {
+              "sessionId": "beam-s1-d2",
+              "timestamp": "2026-05-03T11:00:00Z",
+              "turns": [
+                { "role": "user", "content": "Let us schedule the frontend accessibility audit for Thursday." },
+                { "role": "assistant", "content": "Scheduled for Thursday at 14:00 UTC." }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "beam-1m-q2",
+          "benchmark": "longmemeval-s",
+          "category": "beam-1m-abstention",
+          "query": "What is the rotation PIN for the physical vault in the Zurich facility?",
+          "questionDate": "2026-08-01T10:00:00Z",
+          "goldAnswer": "Not mentioned",
+          "isAbstention": true,
+          "goldEvidenceSessionIds": [],
+          "sessions": [
+            {
+              "sessionId": "beam-s2-d1",
+              "timestamp": "2026-04-20T08:00:00Z",
+              "turns": [
+                { "role": "user", "content": "The Zurich office badge reader firmware was updated to version 4.2." },
+                { "role": "assistant", "content": "Firmware 4.2 update noted for Zurich badge readers." }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "shardId": "beam-1m-shard-1",
+      "scaleTier": "1M",
+      "targetTokens": 1000000,
+      "shardIndex": 1,
+      "totalShards": 4,
+      "questions": [
+        {
+          "id": "beam-1m-q3",
+          "benchmark": "longmemeval-s",
+          "category": "beam-1m-knowledge-update",
+          "query": "Where is the primary disaster recovery replica currently located?",
+          "questionDate": "2026-08-01T10:00:00Z",
+          "goldAnswer": "Oregon us-west-2",
+          "isAbstention": false,
+          "goldEvidenceSessionIds": ["beam-s3-ev2"],
+          "sessions": [
+            {
+              "sessionId": "beam-s3-ev1",
+              "timestamp": "2026-02-10T10:00:00Z",
+              "turns": [
+                { "role": "user", "content": "Previously our primary disaster recovery replica was hosted in Virginia us-east-1." }
+              ]
+            },
+            {
+              "sessionId": "beam-s3-ev2",
+              "timestamp": "2026-07-05T16:00:00Z",
+              "turns": [
+                { "role": "user", "content": "Update: we migrated the primary disaster recovery replica and it is currently located in Oregon us-west-2." }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "shardId": "beam-10m-shard-2",
+      "scaleTier": "10M",
+      "targetTokens": 10000000,
+      "shardIndex": 2,
+      "totalShards": 4,
+      "questions": [
+        {
+          "id": "beam-10m-q4",
+          "benchmark": "longmemeval-s",
+          "category": "beam-10m-multi-hop",
+          "query": "Which engineer owns the service that uses Redis Cluster 7.2 for session caching?",
+          "questionDate": "2026-08-01T10:00:00Z",
+          "goldAnswer": "Priya Nair",
+          "isAbstention": false,
+          "goldEvidenceSessionIds": ["beam-s4-ev1", "beam-s4-ev2"],
+          "sessions": [
+            {
+              "sessionId": "beam-s4-ev1",
+              "timestamp": "2026-05-11T10:00:00Z",
+              "turns": [
+                { "role": "user", "content": "The gateway-auth service relies on Redis Cluster 7.2 for distributed session caching." }
+              ]
+            },
+            {
+              "sessionId": "beam-s4-ev2",
+              "timestamp": "2026-05-18T11:30:00Z",
+              "turns": [
+                { "role": "user", "content": "Priya Nair is the primary on-call owner of the gateway-auth service." }
+              ]
+            },
+            {
+              "sessionId": "beam-s4-d1",
+              "timestamp": "2026-06-02T12:00:00Z",
+              "turns": [
+                { "role": "user", "content": "We ordered 20 USB-C docks for the new hires." }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "shardId": "beam-10m-shard-3",
+      "scaleTier": "10M",
+      "targetTokens": 10000000,
+      "shardIndex": 3,
+      "totalShards": 4,
+      "questions": [
+        {
+          "id": "beam-10m-q5",
+          "benchmark": "longmemeval-s",
+          "category": "beam-10m-temporal-reasoning",
+          "query": "What retention period in days applied to audit logs before the June 2026 policy change?",
+          "questionDate": "2026-08-01T10:00:00Z",
+          "goldAnswer": "90 days",
+          "isAbstention": false,
+          "goldEvidenceSessionIds": ["beam-s5-ev1"],
+          "sessions": [
+            {
+              "sessionId": "beam-s5-ev1",
+              "timestamp": "2026-01-15T09:00:00Z",
+              "turns": [
+                { "role": "user", "content": "In January 2026, audit logs originally had a 90 days retention period." }
+              ]
+            },
+            {
+              "sessionId": "beam-s5-ev2",
+              "timestamp": "2026-06-10T09:00:00Z",
+              "turns": [
+                { "role": "user", "content": "Effective June 2026, audit log retention increased to 365 days." }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

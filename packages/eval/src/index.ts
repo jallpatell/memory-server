@@ -42,6 +42,10 @@ export * from "./runners.js";
 export * from "./gates.js";
 export * from "./reporter.js";
 export * from "./m1-bench.js";
+export * from "./beam.js";
+export * from "./task-bench.js";
+export * from "./ablations.js";
+export * from "./feedback-export.js";
 
 export interface RunEvaluationOptions {
   runId?: string;
