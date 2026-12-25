@@ -13,16 +13,21 @@ from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
+from urllib.parse import unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from memory_sdk import (  # noqa: E402
     AsyncMemoryClient,
+    AsyncOpenAIAgentsSession,
     HttpRequest,
     HttpResponse,
+    LangChainMemoryAdapter,
     MemoryApiError,
     MemoryClient,
     MemoryConflictError,
+    OpenAIAgentsSession,
+    openai_agent_tools,
 )
 
 
@@ -376,6 +381,348 @@ class AsyncAndLiveHttpTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+def _sample_entity(eid: str = "ent-1", name: str = "Priya") -> dict:
+    return {
+        "id": eid,
+        "tenantId": "t-1",
+        "namespace": "ns",
+        "type": "person",
+        "canonicalName": name,
+        "aliases": ["my wife"],
+        "profile": "User's spouse.",
+        "createdAt": "2026-12-19T00:00:00.000Z",
+        "updatedAt": "2026-12-19T00:00:00.000Z",
+    }
+
+
+class M2ParityAndIntegrationsTests(unittest.TestCase):
+    def test_sync_and_async_m2_methods(self) -> None:
+        requests_seen: list[tuple[str, str, dict | None]] = []
+
+        def handle(req: HttpRequest) -> HttpResponse:
+            path_q = req.url.removeprefix("http://127.0.0.1:9999")
+            body = json.loads(req.body.decode("utf-8")) if req.body else None
+            requests_seen.append((req.method, path_q, body))
+
+            if req.method == "POST" and path_q == "/v1/search":
+                return _json_response(
+                    200,
+                    {
+                        "hits": [
+                            {
+                                "memory": _sample_memory("k1"),
+                                "score": 0.95,
+                                "similarity": 0.9,
+                                "matched": ["vector", "keyword"],
+                                "rerankScore": 0.98,
+                                "explain": {"vectorRank": 1},
+                            }
+                        ],
+                        "degraded": False,
+                        "abstained": False,
+                        "confidence": 0.92,
+                        "rewrittenQuery": "user prefers dark mode",
+                        "reranked": True,
+                    },
+                )
+            if req.method == "POST" and path_q == "/v1/context":
+                return _json_response(
+                    200,
+                    {
+                        "hits": [],
+                        "degraded": False,
+                        "abstained": False,
+                        "context": {"text": "- User prefers dark mode.", "tokensUsed": 8},
+                    },
+                )
+            if req.method == "GET" and path_q.startswith("/v1/entities?"):
+                return _json_response(200, {"items": [_sample_entity()], "nextCursor": None})
+            if req.method == "GET" and path_q.startswith("/v1/entities/ent-missing"):
+                return _json_response(404, {"error": {"code": "not_found", "message": "missing"}})
+            if req.method == "GET" and path_q.startswith("/v1/entities/ent-1"):
+                return _json_response(
+                    200,
+                    {"entity": _sample_entity(), "memories": [_sample_memory("k1")], "rollingProfile": "User's spouse."},
+                )
+            if req.method == "POST" and path_q == "/v1/entities/ent-1/merge":
+                return _json_response(
+                    200,
+                    {"target": _sample_entity(), "mergedSourceIds": ["ent-2"], "movedLinksCount": 3},
+                )
+            if req.method == "POST" and path_q == "/v1/entities/ent-1/split":
+                return _json_response(
+                    200,
+                    {
+                        "target": _sample_entity("ent-1", "Priya"),
+                        "splitEntity": _sample_entity("ent-3", "Priya Sharma"),
+                        "movedLinksCount": 2,
+                    },
+                )
+            if req.method == "POST" and path_q == "/v1/search/why-not":
+                return _json_response(
+                    200,
+                    {"found": True, "included": False, "reason": "quarantined", "score": 0.4, "signals": {"bm25": 0.4}},
+                )
+            if req.method == "POST" and path_q == "/v1/scopes/grants":
+                return _json_response(
+                    201,
+                    {
+                        "grant": {
+                            "id": "g-1",
+                            "subjectType": "user",
+                            "subjectId": "u-1",
+                            "scopeType": "shared",
+                            "scopeId": "team-a",
+                            "permission": "read",
+                            "createdAt": "2026-12-19T00:00:00Z",
+                        }
+                    },
+                )
+            if req.method == "GET" and path_q.startswith("/v1/scopes/grants"):
+                return _json_response(
+                    200,
+                    {
+                        "items": [
+                            {
+                                "id": "g-1",
+                                "subjectType": "user",
+                                "subjectId": "u-1",
+                                "scopeType": "shared",
+                                "scopeId": "team-a",
+                                "permission": "read",
+                                "createdAt": "2026-12-19T00:00:00Z",
+                            }
+                        ]
+                    },
+                )
+            if req.method == "DELETE" and path_q == "/v1/scopes/grants/g-1":
+                return HttpResponse(status=204, headers={}, body=b"")
+            if req.method == "DELETE" and path_q == "/v1/scopes/grants/g-missing":
+                return _json_response(404, {"error": {"code": "not_found", "message": "missing"}})
+            if req.method == "GET" and path_q == "/v1/quotas":
+                return _json_response(
+                    200,
+                    {
+                        "planName": "pro",
+                        "maxMemories": 500000,
+                        "maxMonthlyTokens": 20000000,
+                        "maxQps": 50,
+                        "llmSpendCapMicros": 100000000,
+                        "piiPolicy": "redact",
+                    },
+                )
+            if req.method == "PUT" and path_q == "/v1/quotas":
+                return _json_response(
+                    200,
+                    {
+                        "planName": "pro",
+                        "maxMemories": 500000,
+                        "maxMonthlyTokens": 20000000,
+                        "maxQps": 100,
+                        "llmSpendCapMicros": 100000000,
+                        "piiPolicy": "tokenize",
+                    },
+                )
+            if req.method == "POST" and path_q == "/v1/webhooks":
+                return _json_response(
+                    201,
+                    {
+                        "webhook": {
+                            "id": "wh-1",
+                            "url": "https://example.com/hook",
+                            "events": ["memory.put"],
+                            "enabled": True,
+                            "createdAt": "2026-12-19T00:00:00Z",
+                        },
+                        "secret": "whsec_py_test_123456",
+                    },
+                )
+            if req.method == "GET" and path_q == "/v1/webhooks":
+                return _json_response(
+                    200,
+                    {
+                        "webhooks": [
+                            {
+                                "id": "wh-1",
+                                "url": "https://example.com/hook",
+                                "events": ["memory.put"],
+                                "enabled": True,
+                                "createdAt": "2026-12-19T00:00:00Z",
+                            }
+                        ]
+                    },
+                )
+            if req.method == "DELETE" and path_q == "/v1/webhooks/wh-1":
+                return HttpResponse(status=204, headers={}, body=b"")
+            if req.method == "POST" and path_q == "/v1/import":
+                return _json_response(200, {"format": "jsonl", "total": 5, "imported": 4, "created": 3, "updated": 1, "failed": 0})
+            raise AssertionError(f"unexpected request: {req.method} {path_q}")
+
+        client = MemoryClient("http://127.0.0.1:9999", "mk_test", transport=handle)
+        s = client.search(
+            "ns",
+            "theme?",
+            rerank=True,
+            recent_turns=[{"role": "user", "content": "I like dark mode"}],
+            scopes=["user:u-1"],
+            entity_ids=["ent-1"],
+        )
+        self.assertTrue(s.reranked)
+        self.assertEqual(s.rewritten_query, "user prefers dark mode")
+        self.assertEqual(s.hits[0].rerank_score, 0.98)
+        self.assertEqual(requests_seen[0][2]["rerank"], True)
+        self.assertEqual(requests_seen[0][2]["scopes"], ["user:u-1"])
+        self.assertEqual(requests_seen[0][2]["entityIds"], ["ent-1"])
+
+        ctx = client.assemble_context("ns", "theme?", token_budget=500, rerank=True)
+        self.assertEqual(ctx.context["tokensUsed"], 8)
+
+        ents = client.list_entities(namespace="ns", entity_type="person")
+        self.assertEqual(ents.items[0].canonical_name, "Priya")
+        self.assertIsNone(client.get_entity("ent-missing"))
+        ent_detail = client.get_entity("ent-1")
+        self.assertIsNotNone(ent_detail)
+        assert ent_detail is not None
+        self.assertEqual(len(ent_detail.memories), 1)
+
+        merged = client.merge_entities("ent-1", source_entity_id="ent-2")
+        self.assertEqual(merged.memories_reassigned, 3)
+        split = client.split_entity("ent-1", "Priya Sharma", memory_ids=["m1", "m2"])
+        self.assertEqual(split.memories_moved, 2)
+
+        wn = client.why_not("ns", "secret", "k1")
+        self.assertTrue(wn.found)
+        self.assertFalse(wn.retrieved)
+        self.assertEqual(wn.reason, "quarantined")
+
+        grant = client.grant_scope("user", "u-1", "shared", "team-a", "read")
+        self.assertEqual(grant.id, "g-1")
+        self.assertEqual(len(client.list_scope_grants(subject_id="u-1")), 1)
+        self.assertTrue(client.revoke_scope_grant("g-1"))
+        self.assertFalse(client.revoke_scope_grant("g-missing"))
+
+        q = client.get_quota()
+        self.assertEqual(q.pii_policy, "redact")
+        q2 = client.update_quota(max_qps=100, pii_policy="tokenize")
+        self.assertEqual(q2.max_qps, 100)
+        self.assertEqual(q2.pii_policy, "tokenize")
+
+        wh = client.create_webhook("https://example.com/hook", ["memory.put"])
+        self.assertEqual(wh.id, "wh-1")
+        self.assertEqual(len(client.list_webhooks()), 1)
+        self.assertTrue(client.delete_webhook("wh-1"))
+
+        imp = client.import_memories("ns", "jsonl", '{"text":"hello"}')
+        self.assertEqual(imp.imported, 4)
+        self.assertEqual(imp.deduped, 1)
+
+        async def async_transport(req: HttpRequest) -> HttpResponse:
+            return handle(req)
+
+        async def run_async() -> None:
+            async with AsyncMemoryClient("http://127.0.0.1:9999", "mk_test", transport=async_transport) as ac:
+                as_res = await ac.search("ns", "theme?", rerank=True)
+                self.assertTrue(as_res.reranked)
+                self.assertEqual((await ac.list_entities(namespace="ns")).items[0].id, "ent-1")
+                self.assertEqual((await ac.why_not("ns", "secret", "k1")).reason, "quarantined")
+                self.assertEqual((await ac.get_quota()).plan_name, "pro")
+                self.assertEqual((await ac.import_memories("ns", "mem0", [{"memory": "hi"}])).imported, 4)
+
+        asyncio.run(run_async())
+
+    def test_python_langchain_and_openai_agents_adapters(self) -> None:
+        stored: dict[str, dict] = {}
+        ingested: list[dict] = []
+
+        def transport(req: HttpRequest) -> HttpResponse:
+            path_q = req.url.removeprefix("http://127.0.0.1:9999")
+            body = json.loads(req.body.decode("utf-8")) if req.body else None
+            if req.method == "POST" and path_q == "/v1/memories":
+                key = body.get("key") or f"k-{len(stored) + 1}"
+                mem = {
+                    **_sample_memory(key),
+                    "namespace": body["namespace"],
+                    "text": body["text"],
+                    "source": body["source"],
+                    "speaker": body.get("speaker"),
+                    "sessionId": body.get("sessionId"),
+                    "metadata": body.get("metadata") or {},
+                }
+                stored[key] = mem
+                return _json_response(201, {"memory": mem})
+            if req.method == "GET" and path_q.startswith("/v1/memories?"):
+                return _json_response(200, {"items": list(stored.values()), "nextCursor": None})
+            if req.method == "GET" and path_q.startswith("/v1/memories/ns/"):
+                key = unquote(path_q.removeprefix("/v1/memories/ns/"))
+                if key in stored:
+                    return _json_response(200, {"memory": stored[key]})
+                return _json_response(404, {"error": {"code": "not_found", "message": "missing"}})
+            if req.method == "DELETE" and path_q.startswith("/v1/memories/ns/"):
+                key = unquote(path_q.removeprefix("/v1/memories/ns/"))
+                existed = stored.pop(key, None) is not None
+                return HttpResponse(status=204 if existed else 404, headers={}, body=b"")
+            if req.method == "POST" and path_q == "/v1/conversations/messages":
+                ingested.append(body)
+                return _json_response(202, {"batchId": "b-lc", "accepted": len(body["messages"]), "deduped": 0, "status": "queued"})
+            if req.method == "POST" and path_q == "/v1/search":
+                return _json_response(
+                    200,
+                    {
+                        "hits": [{"memory": _sample_memory("k1"), "score": 0.9, "similarity": 0.85, "matched": ["vector"]}],
+                        "degraded": False,
+                        "abstained": False,
+                        "context": {"text": "- User prefers dark mode.", "tokensUsed": 6},
+                    },
+                )
+            raise AssertionError(f"unexpected: {req.method} {path_q}")
+
+        client = MemoryClient("http://127.0.0.1:9999", "mk_test", transport=transport)
+        lc = LangChainMemoryAdapter(client, "ns", session_id="s-lc")
+        self.assertEqual(lc.memory_variables, ["history"])
+        vars_out = lc.load_memory_variables({"input": "dark mode?"})
+        self.assertIn("dark mode", vars_out["history"])
+        lc.save_context({"input": "I prefer vim"}, {"output": "Noted"})
+        self.assertEqual(len(ingested), 1)
+        self.assertEqual(len(ingested[0]["messages"]), 2)
+        docs = lc.get_relevant_documents("dark mode")
+        self.assertEqual(docs[0]["page_content"], "User prefers dark mode.")
+
+        sess = OpenAIAgentsSession(client, "ns", "sess-1")
+        sess.add_items([{"id": "1", "role": "user", "content": "Hello"}, {"id": "2", "role": "assistant", "content": "Hi"}])
+        items = sess.get_items()
+        self.assertEqual([i["content"] for i in items], ["Hello", "Hi"])
+        popped = sess.pop_item()
+        self.assertIsNotNone(popped)
+        assert popped is not None
+        self.assertEqual(popped["content"], "Hi")
+        self.assertEqual(len(sess.get_items()), 1)
+        sess.clear_session()
+        self.assertEqual(sess.get_items(), [])
+
+        tools = openai_agent_tools(client, "ns")
+        self.assertEqual([s["function"]["name"] for s in tools["schemas"]], ["search_memory", "save_memory"])
+        search_out = json.loads(tools["execute"]("search_memory", {"query": "theme"}))
+        self.assertIn("untrusted", search_out["note"].lower())
+
+        async def async_transport(req: HttpRequest) -> HttpResponse:
+            return handle_async(req)
+
+        def handle_async(req: HttpRequest) -> HttpResponse:
+            return transport(req)
+
+        async def run_async_session() -> None:
+            async with AsyncMemoryClient("http://127.0.0.1:9999", "mk_test", transport=async_transport) as ac:
+                asess = AsyncOpenAIAgentsSession(ac, "ns", "sess-async")
+                await asess.add_items([{"id": "a1", "role": "user", "content": "Async hello"}])
+                got = await asess.get_items()
+                self.assertEqual(len(got), 1)
+                self.assertEqual(got[0]["content"], "Async hello")
+                await asess.clear_session()
+                self.assertEqual(await asess.get_items(), [])
+
+        asyncio.run(run_async_session())
 
 
 if __name__ == "__main__":

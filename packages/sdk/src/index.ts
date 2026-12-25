@@ -93,6 +93,11 @@ export interface SearchFilters {
   metadata?: Record<string, unknown>;
 }
 
+export interface RecentTurn {
+  role: "user" | "assistant" | "system" | "tool";
+  content: string;
+}
+
 export interface SearchInput {
   namespace: string;
   query: string;
@@ -109,6 +114,14 @@ export interface SearchInput {
   includeQuarantined?: boolean;
   explain?: boolean;
   filters?: SearchFilters;
+  /** M2 (B2): apply cross-encoder reranking over top candidates. */
+  rerank?: boolean;
+  /** M2 (B3): recent conversation turns for pronoun/ellipsis query rewriting. */
+  recentTurns?: RecentTurn[];
+  /** M2 (B6): scope identifiers to enforce/filter against. */
+  scopes?: string[];
+  /** M2 (A4): entity UUIDs to boost or filter retrieval. */
+  entityIds?: string[];
 }
 
 export interface SignalScores {
@@ -128,6 +141,7 @@ export interface SearchHit {
   matched: Array<"vector" | "keyword">;
   signals?: SignalScores;
   explain?: Record<string, unknown>;
+  rerankScore?: number | null;
 }
 
 export interface ContextItem {
@@ -161,6 +175,8 @@ export interface SearchResult {
   abstained?: boolean;
   abstentionReason?: string;
   context?: AssembledContext;
+  rewrittenQuery?: string;
+  reranked?: boolean;
 }
 
 export interface IngestMessageInput {
@@ -288,6 +304,214 @@ export interface RotateKeyResult {
   previousKeyExpiresAt?: string | null;
   scopes?: Array<"read" | "write">;
   createdAt?: string;
+}
+
+// ---- M2 Types (A4, B6, B7, D4, D7) -----------------------------------------------------
+
+export interface Entity {
+  id: string;
+  tenantId?: string;
+  namespace: string;
+  type: string;
+  canonicalName: string;
+  aliases: string[];
+  profile?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ListEntitiesInput {
+  namespace?: string;
+  type?: string;
+  q?: string;
+  query?: string;
+  limit?: number;
+  after?: string;
+}
+
+export interface EntityListPage {
+  items: Entity[];
+  nextCursor: string | null;
+}
+
+export interface EntityDetail {
+  entity: Entity;
+  memories: Memory[];
+  profile?: string | null;
+  rollingProfile?: string | null;
+}
+
+export interface MergeEntitiesInput {
+  sourceEntityId?: string;
+  sourceEntityIds?: string[];
+  reason?: string;
+}
+
+export interface MergeEntitiesResult {
+  entity: Entity;
+  mergedIds: string[];
+  memoriesReassigned: number;
+  mergeIds?: string[];
+}
+
+export interface SplitEntityInput {
+  mergeId?: string;
+  sourceEntityId?: string;
+  newCanonicalName?: string;
+  type?: string;
+  newType?: string;
+  aliases?: string[];
+  memoryIds?: string[];
+  profile?: string | null;
+}
+
+export interface SplitEntityResult {
+  sourceEntity: Entity;
+  newEntity: Entity;
+  memoriesMoved: number;
+  revertedMergeId?: string;
+}
+
+export interface WhyNotInput {
+  namespace: string;
+  query: string;
+  memoryKey: string;
+  limit?: number;
+  asOf?: string;
+  timeRange?: { from?: string; to?: string };
+  weights?: SignalWeights;
+  minSimilarity?: number;
+  abstentionThreshold?: number;
+  includeQuarantined?: boolean;
+  filters?: SearchFilters;
+}
+
+export type WhyNotReason =
+  | "retrieved"
+  | "included"
+  | "not_found"
+  | "expired"
+  | "quarantined"
+  | "superseded"
+  | "scope_denied"
+  | "below_min_similarity"
+  | "below_abstention"
+  | "out_of_top_k";
+
+export interface WhyNotResult {
+  found: boolean;
+  retrieved: boolean;
+  included?: boolean;
+  reason: WhyNotReason | (string & {});
+  reasons?: string[];
+  rank?: number | null;
+  score?: number | null;
+  similarity?: number | null;
+  signals?: Partial<SignalScores> | null;
+  details?: string | Record<string, unknown>;
+}
+
+export type ScopeType = "user" | "session" | "agent" | "org" | "shared";
+export type ScopePermission = "read" | "write" | "admin";
+
+export interface ScopeGrant {
+  id: string;
+  tenantId?: string;
+  subjectType: string;
+  subjectId: string;
+  scopeType: ScopeType;
+  scopeId: string;
+  permission: ScopePermission;
+  grantedBy?: string;
+  createdAt: string;
+}
+
+export interface GrantScopeInput {
+  subjectType: string;
+  subjectId: string;
+  scopeType: ScopeType;
+  scopeId: string;
+  permission: ScopePermission;
+  grantedBy?: string;
+}
+
+export interface ListScopeGrantsInput {
+  subjectType?: string;
+  subjectId?: string;
+  scopeType?: ScopeType;
+  scopeId?: string;
+  permission?: ScopePermission;
+}
+
+export type PiiPolicy = "allow" | "redact" | "tokenize";
+
+export interface TenantQuota {
+  tenantId?: string;
+  planName: string;
+  maxMemories: number;
+  maxMonthlyTokens: number;
+  maxQps: number;
+  llmSpendCapMicros: number;
+  piiPolicy: PiiPolicy;
+  updatedAt?: string;
+}
+
+export interface UpdateQuotaInput {
+  planName?: string;
+  maxMemories?: number;
+  maxMonthlyTokens?: number;
+  maxQps?: number;
+  llmSpendCapMicros?: number;
+  piiPolicy?: PiiPolicy;
+}
+
+export interface Webhook {
+  id: string;
+  tenantId?: string;
+  url: string;
+  events: string[];
+  enabled: boolean;
+  secret?: string;
+  secretPrefix?: string;
+  createdAt: string;
+}
+
+export interface CreateWebhookInput {
+  url: string;
+  events: string[];
+  secret?: string;
+  enabled?: boolean;
+}
+
+export type ImportFormat = "auto" | "jsonl" | "mem0" | "zep" | "json";
+
+export interface ImportMemoriesInput {
+  namespace?: string;
+  format?: ImportFormat;
+  jsonl?: string;
+  records?: Array<Record<string, unknown>>;
+  memories?: Array<Record<string, unknown>>;
+  results?: Array<Record<string, unknown>>;
+  facts?: Array<Record<string, unknown>>;
+  episodes?: Array<Record<string, unknown>>;
+  messages?: Array<Record<string, unknown>>;
+  /** Convenience input: string maps to `jsonl`, array maps to `records`/`memories`/`facts`. */
+  data?: string | Array<Record<string, unknown>>;
+  dryRun?: boolean;
+  continueOnError?: boolean;
+}
+
+export interface ImportMemoriesResult {
+  format?: string;
+  total?: number;
+  imported: number;
+  created?: number;
+  updated?: number;
+  deduped: number;
+  skipped?: number;
+  failed?: number;
+  errors?: Array<{ index: number; message: string }>;
+  keys?: string[];
 }
 
 export interface Revision {
@@ -502,6 +726,256 @@ export class MemoryClient {
       signal: opts.signal,
     });
     return res.data;
+  }
+
+  // ---- M2 Entities (A4) ----------------------------------------------------------------
+
+  async listEntities(input: ListEntitiesInput = {}, opts: { signal?: AbortSignal } = {}): Promise<EntityListPage> {
+    const res = await this.request<{ items?: Entity[]; entities?: Entity[]; nextCursor?: string | null }>(
+      "GET",
+      "/v1/entities",
+      {
+        query: {
+          namespace: input.namespace,
+          type: input.type,
+          q: input.q ?? input.query,
+          limit: input.limit,
+          after: input.after,
+        },
+        signal: opts.signal,
+      },
+    );
+    return {
+      items: res.data.items ?? res.data.entities ?? [],
+      nextCursor: res.data.nextCursor ?? null,
+    };
+  }
+
+  async getEntity(
+    entityId: string,
+    opts: { includeQuarantined?: boolean; limit?: number; signal?: AbortSignal } = {},
+  ): Promise<EntityDetail | null> {
+    try {
+      const res = await this.request<Partial<EntityDetail> & { entity?: Entity }>(
+        "GET",
+        `/v1/entities/${enc(entityId)}`,
+        {
+          query: { includeQuarantined: opts.includeQuarantined, limit: opts.limit },
+          signal: opts.signal,
+        },
+      );
+      const entity = res.data.entity ?? (res.data as unknown as Entity);
+      const profile = res.data.profile ?? res.data.rollingProfile ?? entity?.profile ?? null;
+      return {
+        entity,
+        memories: res.data.memories ?? [],
+        profile,
+        rollingProfile: res.data.rollingProfile ?? profile,
+      };
+    } catch (err) {
+      if (err instanceof MemoryApiError && err.status === 404) return null;
+      throw err;
+    }
+  }
+
+  async mergeEntities(
+    targetEntityId: string,
+    input: MergeEntitiesInput,
+    opts: { signal?: AbortSignal } = {},
+  ): Promise<MergeEntitiesResult> {
+    const body: Record<string, unknown> = {};
+    if (input.sourceEntityId !== undefined) body["sourceEntityId"] = input.sourceEntityId;
+    if (input.sourceEntityIds !== undefined) body["sourceEntityIds"] = input.sourceEntityIds;
+    if (input.reason !== undefined) body["reason"] = input.reason;
+
+    const res = await this.request<{
+      entity?: Entity;
+      target?: Entity;
+      mergedIds?: string[];
+      mergedSourceIds?: string[];
+      memoriesReassigned?: number;
+      movedLinksCount?: number;
+      mergeIds?: string[];
+    }>("POST", `/v1/entities/${enc(targetEntityId)}/merge`, {
+      body,
+      signal: opts.signal,
+    });
+    return {
+      entity: (res.data.entity ?? res.data.target)!,
+      mergedIds: res.data.mergedIds ?? res.data.mergedSourceIds ?? [],
+      memoriesReassigned: res.data.memoriesReassigned ?? res.data.movedLinksCount ?? 0,
+      mergeIds: res.data.mergeIds,
+    };
+  }
+
+  async splitEntity(
+    entityId: string,
+    input: SplitEntityInput,
+    opts: { signal?: AbortSignal } = {},
+  ): Promise<SplitEntityResult> {
+    const body: Record<string, unknown> = {};
+    if (input.mergeId !== undefined) body["mergeId"] = input.mergeId;
+    if (input.sourceEntityId !== undefined) body["sourceEntityId"] = input.sourceEntityId;
+    if (input.newCanonicalName !== undefined) body["newCanonicalName"] = input.newCanonicalName;
+    const entityType = input.type ?? input.newType;
+    if (entityType !== undefined) body["type"] = entityType;
+    if (input.aliases !== undefined) body["aliases"] = input.aliases;
+    if (input.memoryIds !== undefined) body["memoryIds"] = input.memoryIds;
+    if (input.profile !== undefined) body["profile"] = input.profile;
+
+    const res = await this.request<{
+      sourceEntity?: Entity;
+      target?: Entity;
+      newEntity?: Entity;
+      splitEntity?: Entity;
+      memoriesMoved?: number;
+      movedLinksCount?: number;
+      revertedMergeId?: string;
+    }>("POST", `/v1/entities/${enc(entityId)}/split`, {
+      body,
+      signal: opts.signal,
+    });
+    return {
+      sourceEntity: (res.data.sourceEntity ?? res.data.target)!,
+      newEntity: (res.data.newEntity ?? res.data.splitEntity)!,
+      memoriesMoved: res.data.memoriesMoved ?? res.data.movedLinksCount ?? 0,
+      revertedMergeId: res.data.revertedMergeId,
+    };
+  }
+
+  // ---- M2 Explain & Scopes (B6, B7) ----------------------------------------------------
+
+  async whyNot(input: WhyNotInput, opts: { signal?: AbortSignal } = {}): Promise<WhyNotResult> {
+    const res = await this.request<WhyNotResult>("POST", "/v1/search/why-not", {
+      body: input,
+      signal: opts.signal,
+    });
+    return {
+      ...res.data,
+      retrieved: res.data.retrieved ?? res.data.included ?? false,
+    };
+  }
+
+  async grantScope(input: GrantScopeInput, opts: { signal?: AbortSignal } = {}): Promise<ScopeGrant> {
+    const res = await this.request<{ grant?: ScopeGrant } | ScopeGrant>("POST", "/v1/scopes/grants", {
+      body: input,
+      signal: opts.signal,
+    });
+    return "grant" in res.data && res.data.grant ? res.data.grant : (res.data as ScopeGrant);
+  }
+
+  async listScopeGrants(input: ListScopeGrantsInput = {}, opts: { signal?: AbortSignal } = {}): Promise<ScopeGrant[]> {
+    const res = await this.request<{ items?: ScopeGrant[]; grants?: ScopeGrant[] } | ScopeGrant[]>(
+      "GET",
+      "/v1/scopes/grants",
+      {
+        query: {
+          subjectType: input.subjectType,
+          subjectId: input.subjectId,
+          scopeType: input.scopeType,
+          scopeId: input.scopeId,
+          permission: input.permission,
+        },
+        signal: opts.signal,
+      },
+    );
+    if (Array.isArray(res.data)) return res.data;
+    return res.data.items ?? res.data.grants ?? [];
+  }
+
+  async revokeScopeGrant(grantId: string, opts: { signal?: AbortSignal } = {}): Promise<boolean> {
+    try {
+      await this.request("DELETE", `/v1/scopes/grants/${enc(grantId)}`, { signal: opts.signal });
+      return true;
+    } catch (err) {
+      if (err instanceof MemoryApiError && err.status === 404) return false;
+      throw err;
+    }
+  }
+
+  // ---- M2 Quotas, Webhooks & Import (D4, D7) -------------------------------------------
+
+  async getQuota(opts: { signal?: AbortSignal } = {}): Promise<TenantQuota> {
+    const res = await this.request<{ quota?: TenantQuota } | TenantQuota>("GET", "/v1/quotas", {
+      signal: opts.signal,
+    });
+    return "quota" in res.data && res.data.quota ? res.data.quota : (res.data as TenantQuota);
+  }
+
+  async updateQuota(input: UpdateQuotaInput, opts: { signal?: AbortSignal } = {}): Promise<TenantQuota> {
+    const res = await this.request<{ quota?: TenantQuota } | TenantQuota>("PUT", "/v1/quotas", {
+      body: input,
+      signal: opts.signal,
+    });
+    return "quota" in res.data && res.data.quota ? res.data.quota : (res.data as TenantQuota);
+  }
+
+  async createWebhook(input: CreateWebhookInput, opts: { signal?: AbortSignal } = {}): Promise<Webhook> {
+    const res = await this.request<({ webhook?: Webhook; secret?: string } & Partial<Webhook>)>(
+      "POST",
+      "/v1/webhooks",
+      {
+        body: input,
+        signal: opts.signal,
+      },
+    );
+    const webhook = res.data.webhook ? res.data.webhook : (res.data as Webhook);
+    return res.data.secret ? { ...webhook, secret: res.data.secret } : webhook;
+  }
+
+  async listWebhooks(opts: { signal?: AbortSignal } = {}): Promise<Webhook[]> {
+    const res = await this.request<{ items?: Webhook[]; webhooks?: Webhook[] } | Webhook[]>(
+      "GET",
+      "/v1/webhooks",
+      { signal: opts.signal },
+    );
+    if (Array.isArray(res.data)) return res.data;
+    return res.data.items ?? res.data.webhooks ?? [];
+  }
+
+  async deleteWebhook(webhookId: string, opts: { signal?: AbortSignal } = {}): Promise<boolean> {
+    try {
+      await this.request("DELETE", `/v1/webhooks/${enc(webhookId)}`, { signal: opts.signal });
+      return true;
+    } catch (err) {
+      if (err instanceof MemoryApiError && err.status === 404) return false;
+      throw err;
+    }
+  }
+
+  async importMemories(input: ImportMemoriesInput, opts: { signal?: AbortSignal } = {}): Promise<ImportMemoriesResult> {
+    const format = input.format === "json" ? "auto" : (input.format ?? "auto");
+    const body: Record<string, unknown> = { format };
+    if (input.namespace !== undefined) body["namespace"] = input.namespace;
+    if (input.dryRun !== undefined) body["dryRun"] = input.dryRun;
+    if (input.continueOnError !== undefined) body["continueOnError"] = input.continueOnError;
+    if (input.jsonl !== undefined) body["jsonl"] = input.jsonl;
+    if (input.records !== undefined) body["records"] = input.records;
+    if (input.memories !== undefined) body["memories"] = input.memories;
+    if (input.results !== undefined) body["results"] = input.results;
+    if (input.facts !== undefined) body["facts"] = input.facts;
+    if (input.episodes !== undefined) body["episodes"] = input.episodes;
+    if (input.messages !== undefined) body["messages"] = input.messages;
+    if (input.data !== undefined) {
+      if (typeof input.data === "string") {
+        body["jsonl"] = input.data;
+      } else if (format === "mem0") {
+        body["memories"] = input.data;
+      } else if (format === "zep") {
+        body["facts"] = input.data;
+      } else {
+        body["records"] = input.data;
+      }
+    }
+
+    const res = await this.request<ImportMemoriesResult>("POST", "/v1/import", {
+      body,
+      signal: opts.signal,
+    });
+    return {
+      ...res.data,
+      deduped: res.data.deduped ?? res.data.updated ?? 0,
+    };
   }
 
   // ---- transport -----------------------------------------------------------------------
