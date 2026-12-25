@@ -128,18 +128,33 @@ Run Python SDK tests: `python3 -m unittest discover -s packages/python-sdk/tests
 | `GET /v1/export` | Export tenant/namespace/user memories, revisions, conversation messages, derived artifacts, and audit summary. |
 | `GET /v1/audit` | Query immutable, opaque-reference (PII-free) audit log with cursor pagination. |
 | `POST /v1/keys/rotate` | Rotate an active API key with configurable grace window (`expiresPreviousInSeconds`). |
+| `GET /v1/entities` · `GET /v1/entities/:id` | List canonical entities or inspect entity profile, aliases, and linked memories. |
+| `POST /v1/entities/:id/merge` · `/split` | Merge duplicate entities or revert/split an entity with full link restoration. |
+| `POST /v1/summaries/consolidate` · `GET /v1/summaries` | Consolidate or list session, user profile, and entity summaries (auto-invalidated on memory edit/delete). |
+| `POST /v1/search/why-not` | Diagnose why a memory was or was not retrieved (`included`, `quarantined`, `superseded`, `scope_denied`, etc.). |
+| `GET / POST /v1/scopes/grants` · `DELETE /v1/scopes/grants/:id` | Manage fine-grained `user`/`session`/`agent`/`org`/`shared` ACL scope grants. |
+| `GET / PUT /v1/quotas` | View or configure tenant plan, memory/token/QPS/spend limits, and PII policy (`allow`, `redact`, `tokenize`). |
+| `POST / GET /v1/webhooks` · `DELETE /v1/webhooks/:id` | Manage HMAC-SHA256 signed event webhooks (`X-Memory-Signature`). |
+| `POST /v1/import` | Import memories from JSONL, Mem0, or Zep payloads. |
+| `GET /dashboard` · `/openapi.json` · `/.well-known/oauth-protected-resource` | Unauthenticated CSP-nonce review/debug UI, OpenAPI 3.1 spec, and RFC 9728 OAuth 2.1 Protected Resource Metadata. |
 | `GET /healthz` · `/readyz` · `/metrics` | Unauthenticated liveness, DB readiness, and Prometheus `0.0.4` metrics (RED, queue depth/age, stage histograms). |
 
 Errors are always `{"error": {"code", "message", "details?"}}`. Every response carries `x-request-id`.
 
 ### MCP (`POST /mcp`)
 
-Stateless Streamable HTTP MCP endpoint exposing 9 tools with read-only/destructive annotations and untrusted-data framing:
-`memory_search`, `memory_put`, `memory_get`, `memory_list`, `memory_history`, `memory_delete`, `memory_ingest`, `memory_forget`, `memory_export`.
+Stateless Streamable HTTP MCP endpoint exposing 11 tools with read-only/destructive annotations and untrusted-data framing:
+`memory_search` (supports `rerank`, `recentTurns`, `scopes`, `entityIds`), `memory_put`, `memory_get`, `memory_list`, `memory_history`, `memory_delete`, `memory_ingest`, `memory_forget`, `memory_export`, `memory_entities`, `memory_explain`.
 
 ```bash
 claude mcp add --transport http memory http://localhost:8788/mcp --header "Authorization: Bearer mk_..."
 ```
+
+### M2 Platform & Intelligence Features
+
+- **Entity Resolution & Consolidation:** Automatic entity extraction/linking (`entities.ts`), reversible merge/split, near-duplicate write deduplication (`DedupeService`), and stale-aware session/profile/entity summaries (`ConsolidationService`).
+- **Search Intelligence & Explainability:** Optional cross-encoder reranking (`RERANKER_PROVIDER=none|deterministic|http`, `RERANKER_BASE_URL`, `RERANKER_API_KEY`, `RERANKER_MODEL`, `RERANKER_TIMEOUT_MS`), conversational query rewriting (`rewriteQuery`), natural-language time-intent parsing (`parseTimeIntent`), bounded multi-hop execution (`enableMultiHop`), `why-not` diagnostics, and fine-grained ACL scopes (`ScopeAuthorizer`).
+- **Security, Quotas & Platform:** Per-tenant PII policy (`PII_DEFAULT_POLICY`, `PII_HMAC_SECRET`), OAuth 2.1 JWT/JWKS bearer fallback (`OAUTH_ENABLED`, `OAUTH_ISSUER`, `OAUTH_AUDIENCE`, `OAUTH_JWKS_URL`, `OAUTH_HS256_SECRET`, `OAUTH_AUTHORIZATION_SERVER`), quota/spend enforcement (`QUOTAS_ENFORCED`), fair per-tenant worker queueing (`FAIR_QUEUEING`), signed webhooks, importers, and TypeScript/Python framework adapters (`langchain`, `vercel-ai`, `openai-agents`).
 
 ## Choosing embedding & LLM models
 
@@ -149,7 +164,7 @@ Memory text is embedded and extracted asynchronously by the **worker**, using Op
 - **Extraction LLM:** `LLM_PROVIDER=openai|fake` (defaults to `openai` when `LLM_API_KEY` is set, otherwise `fake`), `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` (default `gpt-4o-mini`), `LLM_TIMEOUT_MS`, `EXTRACT_BATCH_SIZE`, `EXTRACT_CONCURRENCY`, `INGEST_RATE_LIMIT_PER_MIN`, `INGEST_RAW_RETENTION_DAYS`.
 
 Admin CLI (`npm run cli -w @memory/server -- <command>`):
-`migrate`, `create-key`, `revoke-key`, `rotate-key`, `reembed`, `purge-messages`.
+`migrate`, `create-key`, `revoke-key`, `rotate-key`, `reembed`, `purge-messages`, `consolidate`, `set-quota`, `grant-scope`.
 
 ## Evaluation harness (`@memory/eval`)
 

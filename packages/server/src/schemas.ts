@@ -91,6 +91,23 @@ export const searchShape = {
   includeQuarantined: z.boolean().optional().describe("Include quarantined untrusted memories (default false)."),
   explain: z.boolean().optional().describe("Return per-signal score breakdowns and calibration diagnostics."),
   filters: searchFiltersSchema.optional().describe("Structured filters on category, speaker, trustLevel, scopes, or metadata."),
+  rerank: z.boolean().optional().describe("Apply cross-encoder reranking over top candidates."),
+  recentTurns: z
+    .array(
+      z
+        .object({
+          role: z.enum(["user", "assistant", "system", "tool"]),
+          content: z.string().trim().min(1).max(LIMITS.text),
+          timestamp: isoTimestamp.optional(),
+        })
+        .strict(),
+    )
+    .max(20)
+    .optional()
+    .describe("Recent conversation turns for pronoun/ellipsis query rewriting."),
+  scopes: z.array(z.string().trim().min(1).max(256)).max(32).optional().describe("Optional scope identifiers to filter against."),
+  entityIds: z.array(z.string().uuid()).max(32).optional().describe("Optional entity UUIDs to boost or filter retrieval."),
+  enableMultiHop: z.boolean().optional().describe("Enable bounded multi-hop query decomposition and execution."),
 };
 export const searchSchema = z.object(searchShape).strict();
 export type SearchInput = z.infer<typeof searchSchema>;

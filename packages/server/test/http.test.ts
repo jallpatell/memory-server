@@ -20,7 +20,13 @@ const auth = (key = t.key) => ({ authorization: `Bearer ${key}` });
 const body = { namespace: "docs", key: "cache-policy", text: "cache policy expires quickly", source: "policies/cache.md:12" };
 
 describe("probes and auth", () => {
-  it("serves /healthz and /readyz without credentials", async () => {
+  it("serves /, /healthz, and /readyz without credentials", async () => {
+    const rootJson = await app.inject({ method: "GET", url: "/" });
+    expect(rootJson.statusCode).toBe(200);
+    expect(rootJson.json()).toMatchObject({ service: "memory-server", status: "ok", links: { dashboard: "/dashboard" } });
+    const rootHtml = await app.inject({ method: "GET", url: "/", headers: { accept: "text/html" } });
+    expect(rootHtml.statusCode).toBe(302);
+    expect(rootHtml.headers.location).toBe("/dashboard");
     expect((await app.inject("/healthz")).statusCode).toBe(200);
     const ready = await app.inject("/readyz");
     expect(ready.json()).toEqual({ status: "ready", embeddingModel: "hash-v1" });

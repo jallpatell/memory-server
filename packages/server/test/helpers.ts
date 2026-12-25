@@ -2,8 +2,11 @@ import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { createApiKey, type Principal, type Scope } from "../src/auth.js";
 import { loadConfig, type Config } from "../src/config.js";
+import { ConsolidationService, DedupeService } from "../src/consolidation.js";
 import { createPool } from "../src/db.js";
 import { HashEmbedder, type Embedder } from "../src/embedding.js";
+import { EntityService } from "../src/entities.js";
+import { ExplainService } from "../src/explain.js";
 import { defaultUpsertMemory, extractHandler } from "../src/extraction.js";
 import { buildApp, type AppDeps } from "../src/http.js";
 import { embedHandler } from "../src/jobs.js";
@@ -11,9 +14,18 @@ import { FakeLlmProvider, type LlmProvider } from "../src/llm.js";
 import { createLogger } from "../src/log.js";
 import { MetricsRegistry } from "../src/metrics.js";
 import { claim, complete } from "../src/queue.js";
+import { QuotaService } from "../src/quotas.js";
+import {
+  DeterministicCrossEncoderReranker,
+  HttpCrossEncoderReranker,
+  RerankCache,
+  type Reranker,
+} from "../src/reranker.js";
 import { withTenantTx } from "../src/rls.js";
+import { ScopeAuthorizer } from "../src/scopes.js";
 import { MemoryStore } from "../src/store.js";
 import { TrustEvaluator, type TrustLevel } from "../src/trust.js";
+import { WebhookService } from "../src/webhooks.js";
 
 export const TEST_DB_URL = process.env.TEST_DATABASE_URL ?? "postgres://postgres@127.0.0.1:5432/memory_test";
 export const TEST_DIM = 64;
@@ -37,14 +49,46 @@ export interface TestEnv {
   embedder: Embedder;
   store: MemoryStore;
   metrics: MetricsRegistry;
+  rerankCache: RerankCache;
+  reranker?: Reranker;
+  entityService: EntityService;
+  consolidationService: ConsolidationService;
+  scopeAuthorizer: ScopeAuthorizer;
+  explainService: ExplainService;
+  quotaService: QuotaService;
+  webhookService: WebhookService;
+  dedupeService: DedupeService;
   close(): Promise<void>;
 }
 
-export function makeEnv(opts: { embedder?: Embedder; config?: Record<string, string> } = {}): TestEnv {
+export function makeEnv(opts: { embedder?: Embedder; config?: Record<string, string>; reranker?: Reranker; webhookService?: WebhookService } = {}): TestEnv {
   const config = testConfig(opts.config);
   const pool = createPool(config, silent);
   const embedder = opts.embedder ?? new HashEmbedder(TEST_DIM);
   const metrics = new MetricsRegistry();
+  const rerankCache = new RerankCache();
+  const reranker =
+    opts.reranker ??
+    (config.RERANKER_PROVIDER === "deterministic"
+      ? new DeterministicCrossEncoderReranker({ cache: rerankCache })
+      : config.RERANKER_PROVIDER === "http" && config.RERANKER_BASE_URL
+        ? new HttpCrossEncoderReranker({
+            baseUrl: config.RERANKER_BASE_URL,
+            apiKey: config.RERANKER_API_KEY,
+            model: config.RERANKER_MODEL,
+            timeoutMs: config.RERANKER_TIMEOUT_MS,
+            cache: rerankCache,
+            fallbackReranker: new DeterministicCrossEncoderReranker({ cache: rerankCache }),
+          })
+        : undefined);
+  const scopeAuthorizer = new ScopeAuthorizer({ pool, useRls: true });
+  const entityService = new EntityService({ pool, embedder, useRls: true });
+  const consolidationService = new ConsolidationService({ pool, useRls: true });
+  const explainService = new ExplainService({ embedder, scopeAuthorizer, useRls: true });
+  const quotaService = new QuotaService({ pool, useRls: true });
+  const webhookService = opts.webhookService ?? new WebhookService({ pool, useRls: true });
+  const dedupeService = new DedupeService({ pool, embedder, useRls: true });
+
   const store = new MemoryStore({
     pool,
     embedder,
@@ -54,8 +98,36 @@ export function makeEnv(opts: { embedder?: Embedder; config?: Record<string, str
     metrics: {
       observeSearchLatency: (ms, status) => metrics.recordSearch(ms / 1000, "hybrid", status),
     },
+    reranker,
+    rerankCache,
+    entityService,
+    scopeAuthorizer,
+    explainService,
+    dedupeService,
+    quotaService,
+    consolidationService,
+    webhookService,
+    piiDefaultPolicy: config.PII_DEFAULT_POLICY,
+    piiHmacSecret: config.PII_HMAC_SECRET,
+    enforceQuotasOnPut: config.QUOTAS_ENFORCED,
   });
-  return { config, pool, embedder, store, metrics, close: () => pool.end() };
+  return {
+    config,
+    pool,
+    embedder,
+    store,
+    metrics,
+    rerankCache,
+    reranker,
+    entityService,
+    consolidationService,
+    scopeAuthorizer,
+    explainService,
+    quotaService,
+    webhookService,
+    dedupeService,
+    close: () => pool.end(),
+  };
 }
 
 export interface TestTenant {
@@ -141,6 +213,15 @@ export async function startServer(env: TestEnv, overrides: Partial<AppDeps> = {}
     embedder: env.embedder,
     log: silent,
     metrics: env.metrics,
+    reranker: env.reranker,
+    rerankCache: env.rerankCache,
+    entityService: env.entityService,
+    consolidationService: env.consolidationService,
+    scopeAuthorizer: env.scopeAuthorizer,
+    explainService: env.explainService,
+    quotaService: env.quotaService,
+    webhookService: env.webhookService,
+    dedupeService: env.dedupeService,
     ...overrides,
   });
   await app.listen({ host: "127.0.0.1", port: 0 });

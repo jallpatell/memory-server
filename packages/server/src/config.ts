@@ -65,6 +65,25 @@ const schema = z
     WORKER_LEASE_SECONDS: int(60, 5),
     JOB_MAX_ATTEMPTS: int(8, 1, 50),
     SWEEP_INTERVAL_MS: int(60_000, 1000),
+
+    RERANKER_PROVIDER: z.enum(["none", "deterministic", "http"]).default("none"),
+    RERANKER_BASE_URL: z.string().optional(),
+    RERANKER_API_KEY: z.string().optional(),
+    RERANKER_MODEL: z.string().optional(),
+    RERANKER_TIMEOUT_MS: int(600, 20),
+
+    OAUTH_ENABLED: flag(false),
+    OAUTH_ISSUER: z.string().optional(),
+    OAUTH_AUDIENCE: z.string().optional(),
+    OAUTH_JWKS_URL: z.string().optional(),
+    OAUTH_HS256_SECRET: z.string().optional(),
+    OAUTH_AUTHORIZATION_SERVER: z.string().optional(),
+
+    PII_DEFAULT_POLICY: z.enum(["allow", "redact", "tokenize"]).default("allow"),
+    PII_HMAC_SECRET: z.string().optional(),
+
+    QUOTAS_ENFORCED: flag(false),
+    FAIR_QUEUEING: flag(true),
   })
   .transform((c) => ({
     ...c,
@@ -76,6 +95,9 @@ const schema = z
     }
     if (c.LLM_PROVIDER === "openai" && !c.LLM_API_KEY && c.LLM_BASE_URL.includes("api.openai.com")) {
       ctx.addIssue({ code: "custom", path: ["LLM_API_KEY"], message: "required for api.openai.com (or point LLM_BASE_URL at a local server or set LLM_PROVIDER=fake)" });
+    }
+    if (c.RERANKER_PROVIDER === "http" && !c.RERANKER_BASE_URL) {
+      ctx.addIssue({ code: "custom", path: ["RERANKER_BASE_URL"], message: "required when RERANKER_PROVIDER=http" });
     }
     if (Boolean(c.TLS_CERT_FILE) !== Boolean(c.TLS_KEY_FILE)) {
       ctx.addIssue({ code: "custom", path: ["TLS_CERT_FILE"], message: "set both TLS_CERT_FILE and TLS_KEY_FILE, or neither" });

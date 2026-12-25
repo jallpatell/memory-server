@@ -6,8 +6,11 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import type pg from "pg";
 import { Authenticator, requireScope, type Principal } from "./auth.js";
 import type { Config } from "./config.js";
+import { ConsolidationService, type DedupeService } from "./consolidation.js";
 import type { Embedder } from "./embedding.js";
-import { AppError } from "./errors.js";
+import { EntityService } from "./entities.js";
+import { AppError, ValidationError } from "./errors.js";
+import { ExplainService } from "./explain.js";
 import {
   AuditRecorder,
   ExportService,
@@ -19,13 +22,29 @@ import { IngestService, RateLimitError } from "./ingest.js";
 import type { Logger } from "./log.js";
 import { buildMcpServer } from "./mcp.js";
 import { MetricsRegistry, UsageMeter } from "./metrics.js";
+import { OAuthTokenVerifier } from "./oauth.js";
+import { QuotaExceededError, QuotaService } from "./quotas.js";
+import {
+  DeterministicCrossEncoderReranker,
+  HttpCrossEncoderReranker,
+  RerankCache,
+  type Reranker,
+} from "./reranker.js";
 import { withTenantTx } from "./rls.js";
+import { dashboardRoutes } from "./routes/dashboard.js";
+import { createEntitiesRoutes } from "./routes/entities.js";
+import { createExplainRoutes } from "./routes/explain.js";
+import { createGaRoutes } from "./routes/ga.js";
 import { createGovernanceRoutes } from "./routes/governance.js";
 import { ingestRoutes } from "./routes/ingest.js";
+import { createPlatformRoutes } from "./routes/platform.js";
 import { searchRoutes, type SearchRouteAudit } from "./routes/search.js";
 import { idempotencyKeySchema, parseWith, refSchema } from "./schemas.js";
+import { ScopeAuthorizer } from "./scopes.js";
 import type { MemoryStore } from "./store.js";
 import { TrustEvaluator, type TrustLevel } from "./trust.js";
+import { registerTracingHooks } from "./tracing.js";
+import { ImportService, WebhookService } from "./webhooks.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -49,9 +68,26 @@ export interface AppDeps {
   exportService?: ExportService;
   keyRotationService?: KeyRotationService;
   authenticator?: Authenticator;
+  reranker?: Reranker;
+  rerankCache?: RerankCache;
+  entityService?: EntityService;
+  consolidationService?: ConsolidationService;
+  scopeAuthorizer?: ScopeAuthorizer;
+  explainService?: ExplainService;
+  quotaService?: QuotaService;
+  webhookService?: WebhookService;
+  importService?: ImportService;
+  oauthVerifier?: OAuthTokenVerifier;
+  dedupeService?: DedupeService;
 }
 
 const VALID_TRUST_LEVELS = new Set<string>(["trusted", "untrusted", "quarantined"]);
+
+function looksLikeJwt(header: string | undefined): boolean {
+  const m = /^Bearer\s+(\S+)$/i.exec(header ?? "");
+  if (!m) return false;
+  return m[1]!.split(".").length === 3;
+}
 
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const { config, pool, store, embedder, log } = deps;
@@ -68,10 +104,57 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       maxBatchesPerWindow: config.INGEST_RATE_LIMIT_PER_MIN,
       maxMessagesPerWindow: config.INGEST_RATE_LIMIT_PER_MIN * 20,
     });
-  const forgetService = deps.forgetService ?? new ForgetService({ pool: dataPool, audit, useRls: true });
+  const rerankCache = deps.rerankCache ?? new RerankCache();
+  const reranker =
+    deps.reranker ??
+    (config.RERANKER_PROVIDER === "deterministic"
+      ? new DeterministicCrossEncoderReranker({ cache: rerankCache })
+      : config.RERANKER_PROVIDER === "http" && config.RERANKER_BASE_URL
+        ? new HttpCrossEncoderReranker({
+            baseUrl: config.RERANKER_BASE_URL,
+            apiKey: config.RERANKER_API_KEY,
+            model: config.RERANKER_MODEL,
+            timeoutMs: config.RERANKER_TIMEOUT_MS,
+            cache: rerankCache,
+            fallbackReranker: new DeterministicCrossEncoderReranker({ cache: rerankCache }),
+          })
+        : undefined);
+  const scopeAuthorizer = deps.scopeAuthorizer ?? new ScopeAuthorizer({ pool: dataPool, useRls: true });
+  const entityService = deps.entityService ?? new EntityService({ pool: dataPool, embedder, useRls: true });
+  const consolidationService = deps.consolidationService ?? new ConsolidationService({ pool: dataPool, useRls: true });
+  const explainService = deps.explainService ?? new ExplainService({ embedder, scopeAuthorizer, useRls: true });
+  const quotaService = deps.quotaService ?? new QuotaService({ pool: dataPool, useRls: true });
+  const webhookService = deps.webhookService ?? new WebhookService({ pool: dataPool, useRls: true });
+  const importService = deps.importService ?? new ImportService({ store });
+  const oauthVerifier =
+    deps.oauthVerifier ??
+    (config.OAUTH_ENABLED
+      ? new OAuthTokenVerifier({
+          issuer: config.OAUTH_ISSUER,
+          audience: config.OAUTH_AUDIENCE,
+          jwksUri: config.OAUTH_JWKS_URL,
+          hs256Secret: config.OAUTH_HS256_SECRET,
+        })
+      : undefined);
+
+  const forgetService =
+    deps.forgetService ??
+    new ForgetService({
+      pool: dataPool,
+      audit,
+      cache: {
+        invalidate: async () => {
+          const cleared = rerankCache.size;
+          rerankCache.clear();
+          return cleared;
+        },
+      },
+      useRls: true,
+    });
   const exportService = deps.exportService ?? new ExportService({ pool: dataPool, audit, useRls: true });
   const keyRotationService = deps.keyRotationService ?? new KeyRotationService({ pool: dataPool, audit });
   const authenticator = deps.authenticator ?? new Authenticator(pool);
+  void reranker;
 
   const tls =
     config.TLS_CERT_FILE && config.TLS_KEY_FILE
@@ -96,6 +179,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   }) as unknown as FastifyInstance;
 
   app.decorateRequest("principal", null);
+  registerTracingHooks(app);
 
   const reqStartTimes = new WeakMap<object, number>();
   app.addHook("onRequest", async (req) => {
@@ -127,6 +211,14 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
   // ---- error handling: AppErrors are shown, everything else is a generic 500 --------------
   app.setErrorHandler((err: FastifyError | AppError, req, reply) => {
+    if (err instanceof QuotaExceededError) {
+      if (err.retryAfterSeconds !== undefined) {
+        reply.header("retry-after", String(err.retryAfterSeconds));
+      }
+      return reply
+        .status(err.status)
+        .send({ error: { code: err.code, message: err.message, ...(err.details ? { details: err.details } : {}) } });
+    }
     if (err instanceof RateLimitError) {
       return reply
         .status(429)
@@ -159,7 +251,18 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     timeWindow: "1 minute",
     allowList: (req) => {
       const path = req.url.split("?")[0];
-      return path === "/healthz" || path === "/readyz" || path === "/metrics";
+      return (
+        path === "/" ||
+        path === "/healthz" ||
+        path === "/readyz" ||
+        path === "/status" ||
+        path === "/v1/plans" ||
+        path === "/metrics" ||
+        path === "/dashboard" ||
+        path === "/dashboard/" ||
+        path === "/openapi.json" ||
+        path === "/.well-known/oauth-protected-resource"
+      );
     },
     keyGenerator: (req) => {
       const auth = req.headers.authorization;
@@ -167,7 +270,26 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     },
   });
 
-  // ---- probes & Prometheus metrics (no auth, no secrets) ----------------------------------
+  // ---- root landing & probes (no auth, no secrets) ----------------------------------------
+  app.get("/", async (req, reply) => {
+    const accept = typeof req.headers.accept === "string" ? req.headers.accept : "";
+    if (accept.includes("text/html")) {
+      return reply.redirect("/dashboard", 302);
+    }
+    return {
+      service: "memory-server",
+      status: "ok",
+      links: {
+        dashboard: "/dashboard",
+        openapi: "/openapi.json",
+        healthz: "/healthz",
+        readyz: "/readyz",
+        metrics: "/metrics",
+        oauthProtectedResource: "/.well-known/oauth-protected-resource",
+        mcp: "/mcp",
+      },
+    };
+  });
   app.get("/healthz", async () => ({ status: "ok" }));
   app.get("/readyz", async (_req, reply) => {
     try {
@@ -183,6 +305,42 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       .header("content-type", "text/plain; version=0.0.4; charset=utf-8")
       .send(metrics.renderPrometheus());
   });
+
+  // ---- M2 unauthenticated dashboard & platform discovery/routes ---------------------------
+  await app.register(dashboardRoutes);
+  await app.register(
+    createGaRoutes({
+      pool,
+      rlsPool: dataPool,
+      embedder,
+      authenticator,
+      enableAuthHook: true,
+      enableTracing: false,
+    }),
+  );
+  const authServer = config.OAUTH_AUTHORIZATION_SERVER ?? config.OAUTH_ISSUER;
+  await app.register(
+    createPlatformRoutes({
+      pool,
+      rlsPool: dataPool,
+      store,
+      quotaService,
+      webhookService,
+      importService,
+      oauthVerifier,
+      authenticator,
+      registerDiscovery: true,
+      enableAuthHook: true,
+      ...(authServer || config.OAUTH_JWKS_URL
+        ? {
+            oauthResourceOptions: {
+              authorizationServers: [authServer ?? `http://${config.HOST}:${config.PORT}`],
+              ...(config.OAUTH_JWKS_URL ? { jwksUri: config.OAUTH_JWKS_URL } : {}),
+            },
+          }
+        : {}),
+    }),
+  );
 
   const recordAudit = async (
     p: Principal,
@@ -207,8 +365,24 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   // ---- authenticated API ------------------------------------------------------------------
   await app.register(async (api) => {
     api.addHook("onRequest", async (req, reply) => {
+      const header = req.headers.authorization;
       try {
-        req.principal = await authenticator.authenticate(req.headers.authorization);
+        if (oauthVerifier && looksLikeJwt(header)) {
+          req.principal = await oauthVerifier.authenticate(header);
+        } else {
+          try {
+            req.principal = await authenticator.authenticate(header);
+          } catch (apiKeyErr) {
+            if (oauthVerifier) {
+              req.principal = await oauthVerifier.authenticate(header);
+            } else {
+              throw apiKeyErr;
+            }
+          }
+        }
+        if (config.QUOTAS_ENFORCED && req.principal) {
+          await quotaService.checkQpsLimit(req.principal.tenantId);
+        }
       } catch (err) {
         reply.header("www-authenticate", 'Bearer realm="memory-server"');
         throw err;
@@ -337,6 +511,26 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         registerMetrics: false,
       }),
     );
+    await api.register(
+      createEntitiesRoutes({
+        pool,
+        rlsPool: dataPool,
+        embedder,
+        entityService,
+        consolidationService,
+        enableAuthHook: false,
+      }),
+    );
+    await api.register(
+      createExplainRoutes({
+        pool,
+        rlsPool: dataPool,
+        embedder,
+        explainService,
+        scopeAuthorizer,
+        enableAuthHook: false,
+      }),
+    );
 
     // ---- MCP over Streamable HTTP, stateless (see mcp.ts for why) ---------------------------
     api.post("/mcp", async (req, reply) => {
@@ -347,6 +541,43 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         ingest: async (p, input) => (await ingestService.ingestBatch(p, input)) as unknown as Record<string, unknown>,
         forget: async (p, input) => (await forgetService.forgetByQuery(p, input, { requestId: req.id })) as unknown as Record<string, unknown>,
         exportData: async (p, input) => (await exportService.exportData(p, input, { requestId: req.id })) as unknown as Record<string, unknown>,
+        search: async (p, input) => (await store.search(p, input)) as unknown as Record<string, unknown>,
+        entities: async (p, input) => {
+          const args = input as { namespace: string; entityId?: string; type?: string; query?: string; limit?: number };
+          if (args.entityId) {
+            return (await entityService.getEntity(p, args.entityId, { limit: args.limit })) as unknown as Record<string, unknown>;
+          }
+          return (await entityService.listEntities(p, {
+            namespace: args.namespace,
+            type: args.type,
+            q: args.query,
+            limit: args.limit,
+          })) as unknown as Record<string, unknown>;
+        },
+        explain: async (p, input) => {
+          const args = input as {
+            namespace: string;
+            query: string;
+            memoryKey?: string;
+            key?: string;
+            limit?: number;
+            minSimilarity?: number;
+            asOf?: string;
+            abstentionThreshold?: number;
+            includeQuarantined?: boolean;
+          };
+          const memoryKey = args.memoryKey ?? args.key;
+          if (!memoryKey) {
+            throw new ValidationError("memoryKey is required");
+          }
+          return (await explainService.whyNot(dataPool, p, args.query, memoryKey, args.namespace, {
+            limit: args.limit,
+            minSimilarity: args.minSimilarity,
+            asOf: args.asOf,
+            abstentionThreshold: args.abstentionThreshold,
+            includeQuarantined: args.includeQuarantined,
+          })) as unknown as Record<string, unknown>;
+        },
       });
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       reply.hijack(); // the MCP transport writes the raw response itself

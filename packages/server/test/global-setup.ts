@@ -7,7 +7,7 @@ export const ADMIN_URL = process.env.TEST_ADMIN_DATABASE_URL ?? "postgres://post
 export const TEST_DB_URL = process.env.TEST_DATABASE_URL ?? "postgres://postgres@127.0.0.1:5432/memory_test";
 export const TEST_DIM = 64;
 
-/** Recreate a clean database and apply all migrations (001..005) once for the whole run. */
+/** Recreate a clean database and apply all migrations (001..008) once for the whole run. */
 export default async function setup(): Promise<void> {
   const admin = new pg.Client({ connectionString: ADMIN_URL });
   await admin.connect();
@@ -26,9 +26,9 @@ export default async function setup(): Promise<void> {
   const pool = createPool(config, log);
   await migrate(pool, TEST_DIM, log);
   const { rows } = await pool.query<{ name: string }>("SELECT name FROM schema_migrations ORDER BY name");
-  if (rows.length < 5) {
+  if (rows.length < 8) {
     await pool.end();
-    throw new Error(`expected at least 5 migrations (001..005), found ${rows.map((r) => r.name).join(", ")}`);
+    throw new Error(`expected at least 8 migrations (001..008), found ${rows.map((r) => r.name).join(", ")}`);
   }
   await pool.end();
 }

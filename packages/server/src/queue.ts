@@ -16,6 +16,7 @@ import pg from "pg";
 import { isPermanent } from "./embedding.js";
 import type { Queryable } from "./db.js";
 import type { Logger } from "./log.js";
+import { claimFair } from "./quotas.js";
 
 export interface Job<P = unknown> {
   id: string;
@@ -140,6 +141,8 @@ export interface WorkerOptions {
   pollMs: number;
   leaseSeconds: number;
   workerId?: string;
+  fairQueueing?: boolean;
+  claimFn?: (pool: pg.Pool, queue: string, workerId: string, limit: number, leaseSeconds: number) => Promise<Job[]>;
 }
 
 export class Worker {
@@ -208,7 +211,8 @@ export class Worker {
   }
 
   private async runBatch(handler: QueueHandler): Promise<boolean> {
-    const claimed = await claim(this.o.pool, handler.queue, this.workerId, handler.batchSize, this.o.leaseSeconds);
+    const claimJobs = this.o.claimFn ?? (this.o.fairQueueing ? claimFair : claim);
+    const claimed = await claimJobs(this.o.pool, handler.queue, this.workerId, handler.batchSize, this.o.leaseSeconds);
     if (claimed.length === 0) return false;
 
     // A job whose lease expired too many times (worker crashed on it repeatedly) is poison.

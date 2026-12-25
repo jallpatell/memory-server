@@ -34,6 +34,8 @@ describe("MCP over Streamable HTTP (official SDK client)", () => {
     const { tools } = await c.listTools();
     expect(tools.map((x) => x.name).sort()).toEqual([
       "memory_delete",
+      "memory_entities",
+      "memory_explain",
       "memory_export",
       "memory_forget",
       "memory_get",
@@ -66,6 +68,45 @@ describe("MCP over Streamable HTTP (official SDK client)", () => {
 
     const got = await c.callTool({ name: "memory_get", arguments: { namespace: "mcp", key: "diet" } });
     expect(parse(got).memory.text).toBe("The user is vegetarian");
+
+    // M2 wired MCP tools: memory_entities + memory_explain + M2 search options
+    await c.callTool({
+      name: "memory_put",
+      arguments: {
+        namespace: "mcp",
+        key: "priya-job",
+        text: "My wife Priya works at Stripe in San Francisco.",
+        source: "chat:2026-12-20",
+      },
+    });
+    await processEmbedJobs(env);
+
+    const entitiesRes = await c.callTool({
+      name: "memory_entities",
+      arguments: { namespace: "mcp", query: "Priya" },
+    });
+    expect(entitiesRes.isError).toBeFalsy();
+    const entPayload = parse(entitiesRes);
+    expect(entPayload.items.some((e: { canonicalName: string }) => e.canonicalName === "Priya")).toBe(true);
+
+    const explainRes = await c.callTool({
+      name: "memory_explain",
+      arguments: { namespace: "mcp", query: "diet vegetarian", memoryKey: "diet" },
+    });
+    expect(explainRes.isError).toBeFalsy();
+    expect(parse(explainRes)).toMatchObject({ found: true, included: true, memoryKey: "diet" });
+
+    const rewrittenSearch = await c.callTool({
+      name: "memory_search",
+      arguments: {
+        namespace: "mcp",
+        query: "Where does she work?",
+        recentTurns: [{ role: "user", content: "My wife Priya lives in San Francisco." }],
+      },
+    });
+    expect(rewrittenSearch.isError).toBeFalsy();
+    expect(parse(rewrittenSearch).rewrittenQuery).toContain("Priya");
+
     await c.close();
   });
 

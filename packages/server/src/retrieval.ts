@@ -29,6 +29,7 @@ export interface MemoryRecord {
   userId?: string | null;
   sessionId?: string | null;
   agentId?: string | null;
+  piiFlags?: string[];
 }
 
 export interface RetrievalCandidate {
@@ -37,6 +38,7 @@ export interface RetrievalCandidate {
   similarity: number | null;
   bm25Raw: number | null;
   bm25MatchedTerms: number;
+  entityBoost?: number;
 }
 
 export interface QuerySignalHints {
@@ -59,6 +61,7 @@ export interface SignalContext {
   maxBm25Raw: number;
   nowMs: number;
   queryHints: QuerySignalHints;
+  hasEntityBoost?: boolean;
 }
 
 export interface RetrievalSignal {
@@ -72,11 +75,16 @@ export interface RankedHit {
   similarity: number | null;
   matched: Array<"vector" | "keyword">;
   signals?: SignalScores;
+  rerankScore?: number | null;
   explain?: {
     bm25Raw: number | null;
     bm25MatchedTerms: number;
     signals: SignalScores;
     weightsUsed: Partial<SignalWeights>;
+    signalContributions?: SignalScores;
+    whyIncluded?: string;
+    rerankScore?: number | null;
+    rerankRank?: number;
   };
 }
 
@@ -225,9 +233,10 @@ export const entitySignal: RetrievalSignal = {
       }
     }
 
-    if (checks.length === 0) return 0;
+    const boost = candidate.entityBoost ?? 0;
+    if (checks.length === 0) return clamp01(boost);
     const hits = checks.filter(Boolean).length;
-    return clamp01(hits / checks.length);
+    return clamp01(Math.max(hits / checks.length, boost));
   },
 };
 
@@ -371,7 +380,10 @@ export function scoreAndRankCandidates(
 
   const entityActive =
     weights.entity > 0 &&
-    (ctx.queryHints.entities.length > 0 || ctx.queryHints.quotedPhrases.length > 0 || Boolean(ctx.filters));
+    (ctx.queryHints.entities.length > 0 ||
+      ctx.queryHints.quotedPhrases.length > 0 ||
+      Boolean(ctx.filters) ||
+      Boolean(ctx.hasEntityBoost));
 
   const activeWeights: Partial<SignalWeights> = {
     ...(ctx.vectorAvailable && weights.vector > 0 ? { vector: weights.vector } : {}),

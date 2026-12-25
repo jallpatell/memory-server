@@ -2,12 +2,25 @@ import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
 import type { Principal } from "./auth.js";
 import { PostgresBm25Backend, type Bm25Backend, type Bm25Hit } from "./bm25.js";
+import type { ConsolidationService, DedupeService } from "./consolidation.js";
 import { vectorVersion, withTx, type Queryable } from "./db.js";
 import { toVectorLiteral, type Embedder } from "./embedding.js";
+import type { EntityService } from "./entities.js";
 import { ConflictError, IdempotencyError, NotFoundError } from "./errors.js";
+import type { ExplainService } from "./explain.js";
 import { EMBED_QUEUE } from "./jobs.js";
 import type { Logger } from "./log.js";
+import { applyPiiPolicy, type PiiPolicy } from "./pii.js";
+import {
+  executeMultiHop,
+  parseTimeIntent,
+  rewriteQuery,
+  type MultiHopExecutionResult,
+  type TimeIntentResult,
+} from "./query-intel.js";
 import { enqueue } from "./queue.js";
+import type { QuotaService } from "./quotas.js";
+import type { RerankCache, Reranker, RerankResponse } from "./reranker.js";
 import {
   DEFAULT_SIGNALS,
   extractQueryHints,
@@ -27,6 +40,8 @@ import {
   searchSchema,
   type SearchInput,
 } from "./schemas.js";
+import type { ScopeAuthorizer } from "./scopes.js";
+import type { WebhookService } from "./webhooks.js";
 
 export type Memory = MemoryRecord;
 
@@ -48,6 +63,13 @@ export interface SearchResult {
   abstained: boolean;
   abstentionReason?: string;
   context?: AssembledContext;
+  rewrittenQuery?: string;
+  reranked?: boolean;
+  rerankModel?: string;
+  parsedTimeIntent?: Pick<TimeIntentResult, "asOf" | "timeRange" | "matchedExpression">;
+  multiHop?: Pick<MultiHopExecutionResult<SearchHit>["plan"], "strategy" | "isMultiHop"> & {
+    stages: MultiHopExecutionResult<SearchHit>["stages"];
+  };
 }
 
 export interface PutResult {
@@ -75,6 +97,11 @@ interface MemoriesSchemaCaps {
   agentId: boolean;
   docLen: boolean;
   bm25Tables: boolean;
+  scopeGrants: boolean;
+  entities: boolean;
+  summaries: boolean;
+  tenantQuotas: boolean;
+  webhooks: boolean;
 }
 
 const OPTIONAL_COLUMNS: Array<[keyof MemoriesSchemaCaps, string]> = [
@@ -182,6 +209,19 @@ export interface StoreDeps {
   withTenant?: TenantTxRunner;
   audit?: AuditHook;
   metrics?: MetricsHook;
+  reranker?: Reranker;
+  rerankCache?: RerankCache;
+  entityService?: EntityService;
+  scopeAuthorizer?: ScopeAuthorizer;
+  explainService?: ExplainService;
+  dedupeService?: DedupeService;
+  quotaService?: QuotaService;
+  consolidationService?: ConsolidationService;
+  webhookService?: WebhookService;
+  piiDefaultPolicy?: PiiPolicy;
+  piiHmacSecret?: string;
+  enforceQuotasOnPut?: boolean;
+  enableWriteDedupe?: boolean;
 }
 
 /**
@@ -198,6 +238,19 @@ export class MemoryStore {
   private readonly withTenant?: TenantTxRunner;
   private readonly audit?: AuditHook;
   private readonly metrics?: MetricsHook;
+  private readonly reranker?: Reranker;
+  private readonly rerankCache?: RerankCache;
+  private readonly entityService?: EntityService;
+  private readonly scopeAuthorizer?: ScopeAuthorizer;
+  private readonly explainService?: ExplainService;
+  private readonly dedupeService?: DedupeService;
+  private readonly quotaService?: QuotaService;
+  private readonly consolidationService?: ConsolidationService;
+  private webhookService?: WebhookService;
+  private readonly piiDefaultPolicy: PiiPolicy;
+  private readonly piiHmacSecret?: string;
+  private readonly enforceQuotasOnPut: boolean;
+  private readonly enableWriteDedupe: boolean;
   private iterativeScan: Promise<boolean> | null = null;
   private schemaCaps: Promise<MemoriesSchemaCaps> | null = null;
 
@@ -211,6 +264,19 @@ export class MemoryStore {
     this.withTenant = deps.withTenant;
     this.audit = deps.audit;
     this.metrics = deps.metrics;
+    this.reranker = deps.reranker;
+    this.rerankCache = deps.rerankCache;
+    this.entityService = deps.entityService;
+    this.scopeAuthorizer = deps.scopeAuthorizer;
+    this.explainService = deps.explainService;
+    this.dedupeService = deps.dedupeService;
+    this.quotaService = deps.quotaService;
+    this.consolidationService = deps.consolidationService;
+    this.webhookService = deps.webhookService;
+    this.piiDefaultPolicy = deps.piiDefaultPolicy ?? "allow";
+    this.piiHmacSecret = deps.piiHmacSecret;
+    this.enforceQuotasOnPut = deps.enforceQuotasOnPut ?? false;
+    this.enableWriteDedupe = deps.enableWriteDedupe ?? false;
   }
 
   private runTx<T>(tenantId: string, fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
@@ -234,7 +300,12 @@ export class MemoryStore {
       const present = new Set<string>(colRes.rows.map((r: Row) => String(r.column_name)));
       const tblRes = await this.pool.query(
         `SELECT (to_regclass('bm25_namespace_stats') IS NOT NULL
-                 AND to_regclass('memory_terms') IS NOT NULL) AS has_bm25`,
+                 AND to_regclass('memory_terms') IS NOT NULL) AS has_bm25,
+                (to_regclass('scope_grants') IS NOT NULL) AS has_scope_grants,
+                (to_regclass('entities') IS NOT NULL AND to_regclass('memory_entities') IS NOT NULL) AS has_entities,
+                (to_regclass('summaries') IS NOT NULL) AS has_summaries,
+                (to_regclass('tenant_quotas') IS NOT NULL) AS has_quotas,
+                (to_regclass('webhooks') IS NOT NULL) AS has_webhooks`,
       );
       const caps: MemoriesSchemaCaps = {
         validFrom: present.has("valid_from"),
@@ -253,6 +324,11 @@ export class MemoryStore {
         agentId: present.has("agent_id"),
         docLen: present.has("doc_len"),
         bm25Tables: Boolean(tblRes.rows[0]?.has_bm25),
+        scopeGrants: Boolean(tblRes.rows[0]?.has_scope_grants),
+        entities: Boolean(tblRes.rows[0]?.has_entities),
+        summaries: Boolean(tblRes.rows[0]?.has_summaries),
+        tenantQuotas: Boolean(tblRes.rows[0]?.has_quotas),
+        webhooks: Boolean(tblRes.rows[0]?.has_webhooks),
       };
       return caps;
     })().catch((err) => {
@@ -265,13 +341,26 @@ export class MemoryStore {
   // ---- write ---------------------------------------------------------------------------
 
   async put(p: Principal, raw: unknown, opts: { idempotencyKey?: string } = {}): Promise<PutResult> {
-    const input = parseWith(putSchema, raw);
+    const parsedInput = parseWith(putSchema, raw);
+    const caps = await this.getSchemaCaps();
+
+    // C4: Apply per-tenant PII policy (allow / redact / tokenize) before storing.
+    let piiPolicy: PiiPolicy = this.piiDefaultPolicy;
+    if (this.quotaService && caps.tenantQuotas) {
+      if (this.enforceQuotasOnPut && (parsedInput.expectedRevision ?? 0) === 0) {
+        await this.quotaService.checkWriteQuota(p.tenantId, 1);
+      }
+      const quota = await this.quotaService.getQuota(p.tenantId).catch(() => null);
+      if (quota) piiPolicy = quota.piiPolicy;
+    }
+    const piiRes = applyPiiPolicy(parsedInput.text, piiPolicy, this.piiHmacSecret);
+    const input = piiRes.modified ? { ...parsedInput, text: piiRes.text } : parsedInput;
+
     const key = input.key ?? randomUUID();
     const expected = input.expectedRevision ?? 0;
     const ttlGiven = input.ttlSeconds !== undefined;
-    const caps = await this.getSchemaCaps();
 
-    return this.runTx(p.tenantId, async (c) => {
+    const result = await this.runTx(p.tenantId, async (c) => {
       // 1. Idempotent replay: if we already did this exact request, return that result.
       let requestHash = "";
       if (opts.idempotencyKey) {
@@ -497,8 +586,38 @@ export class MemoryStore {
         });
       }
 
-      return { memory: toMemory(row), created, replayed: false };
+      if (this.entityService && caps.entities) {
+        await c.query("SAVEPOINT sp_entity_link");
+        try {
+          await this.entityService.upsertAndLinkEntities(
+            p,
+            { namespace: row.namespace, memoryId: String(row.id), text: String(row.text) },
+            { client: c },
+          );
+          await c.query("RELEASE SAVEPOINT sp_entity_link");
+        } catch (err) {
+          await c.query("ROLLBACK TO SAVEPOINT sp_entity_link");
+          this.log.warn({ err: (err as Error).message }, "entity linking failed during put");
+        }
+      }
+
+      const mem = toMemory(row);
+      if (piiRes.piiFlags.length > 0) mem.piiFlags = piiRes.piiFlags;
+      return { memory: mem, created, replayed: false };
     });
+
+    if (!result.replayed && this.webhookService && caps.webhooks) {
+      void this.webhookService
+        .dispatch(p.tenantId, result.created ? "memory.created" : "memory.updated", {
+          memoryId: result.memory.id,
+          namespace: result.memory.namespace,
+          key: result.memory.key,
+          revision: result.memory.revision,
+        })
+        .catch(() => undefined);
+    }
+
+    return result;
   }
 
   private async currentRevision(c: Queryable, p: Principal, namespace: string, key: string): Promise<number | null> {
@@ -567,43 +686,123 @@ export class MemoryStore {
   /** Hard delete. Revisions and idempotency pointers go with it via ON DELETE CASCADE. */
   async delete(p: Principal, raw: unknown): Promise<boolean> {
     const { namespace, key } = parseWith(refSchema, raw);
-    return this.runTx(p.tenantId, async (c) => {
-      const r = await c.query("DELETE FROM memories WHERE tenant_id = $1 AND namespace = $2 AND key = $3", [
-        p.tenantId,
-        namespace,
-        key,
-      ]);
-      return (r.rowCount ?? 0) > 0;
+    const caps = await this.getSchemaCaps();
+    const deletedId = await this.runTx(p.tenantId, async (c) => {
+      const r = await c.query<{ id: string }>(
+        "DELETE FROM memories WHERE tenant_id = $1 AND namespace = $2 AND key = $3 RETURNING id",
+        [p.tenantId, namespace, key],
+      );
+      const id = r.rows[0]?.id ? String(r.rows[0].id) : null;
+      if (id && this.consolidationService && caps.summaries) {
+        await c.query("SAVEPOINT sp_del_summary_inv");
+        try {
+          await this.consolidationService.invalidateSummariesForMemories(p, [id], { client: c });
+          await c.query("RELEASE SAVEPOINT sp_del_summary_inv");
+        } catch {
+          await c.query("ROLLBACK TO SAVEPOINT sp_del_summary_inv");
+        }
+      }
+      return id;
     });
+    if (deletedId && this.webhookService && caps.webhooks) {
+      void this.webhookService
+        .dispatch(p.tenantId, "memory.deleted", { memoryId: deletedId, namespace, key })
+        .catch(() => undefined);
+    }
+    return deletedId !== null;
   }
 
   async deleteNamespace(p: Principal, namespace: string): Promise<number> {
     const { namespace: ns } = parseWith(refSchema.pick({ namespace: true }), { namespace });
-    return this.runTx(p.tenantId, async (c) => {
-      const r = await c.query("DELETE FROM memories WHERE tenant_id = $1 AND namespace = $2", [p.tenantId, ns]);
-      return r.rowCount ?? 0;
+    const caps = await this.getSchemaCaps();
+    const deletedIds = await this.runTx(p.tenantId, async (c) => {
+      const r = await c.query<{ id: string }>(
+        "DELETE FROM memories WHERE tenant_id = $1 AND namespace = $2 RETURNING id",
+        [p.tenantId, ns],
+      );
+      const ids = r.rows.map((x) => String(x.id));
+      if (ids.length > 0 && this.consolidationService && caps.summaries) {
+        await c.query("SAVEPOINT sp_del_ns_summary_inv");
+        try {
+          await this.consolidationService.invalidateSummariesForMemories(p, ids, { client: c });
+          await c.query("RELEASE SAVEPOINT sp_del_ns_summary_inv");
+        } catch {
+          await c.query("ROLLBACK TO SAVEPOINT sp_del_ns_summary_inv");
+        }
+      }
+      return ids;
     });
+    if (deletedIds.length > 0 && this.webhookService && caps.webhooks) {
+      void this.webhookService
+        .dispatch(p.tenantId, "namespace.deleted", { namespace: ns, deletedCount: deletedIds.length })
+        .catch(() => undefined);
+    }
+    return deletedIds.length;
   }
 
   // ---- multi-signal hybrid search & context assembly -----------------------------------
 
-  /**
-   * Multi-signal retrieval combining dense pgvector HNSW similarity, true Okapi BM25,
-   * entity/metadata matching, recency decay, and bitemporal fit with calibrated abstention
-   * and optional chronological token-budgeted context assembly.
-   *
-   * Scope (tenant + namespace) is applied inside both candidate queries, before ranking.
-   * If the embedding provider is down or slow, we degrade to keyword-only instead of failing.
-   */
   async search(p: Principal, raw: unknown): Promise<SearchResult> {
     const t0 = performance.now();
     const q = parseWith(searchSchema, raw);
+
+    if (q.enableMultiHop) {
+      const mh = await executeMultiHop<SearchHit>(
+        q.query,
+        async (subquery) => {
+          const sub = await this.runSingleSearch(p, { ...q, query: subquery, enableMultiHop: false });
+          return sub.hits;
+        },
+        {
+          maxHops: 3,
+          dedupeKey: (h) => `${h.memory.namespace}:${h.memory.key}`,
+        },
+      );
+      const firstPass = await this.runSingleSearch(p, { ...q, enableMultiHop: false });
+      const seen = new Set(firstPass.hits.map((h) => `${h.memory.namespace}:${h.memory.key}`));
+      const mergedHits = [...firstPass.hits];
+      for (const h of mh.hits) {
+        const k = `${h.memory.namespace}:${h.memory.key}`;
+        if (!seen.has(k)) {
+          seen.add(k);
+          mergedHits.push(h);
+        }
+      }
+      const trimmedHits = mergedHits.slice(0, q.limit);
+      return {
+        ...firstPass,
+        hits: trimmedHits,
+        abstained: trimmedHits.length === 0 ? true : firstPass.abstained && mh.hits.length === 0,
+        multiHop: {
+          strategy: mh.plan.strategy,
+          isMultiHop: mh.plan.isMultiHop,
+          stages: mh.stages,
+        },
+      };
+    }
+
+    return this.runSingleSearch(p, q, t0);
+  }
+
+  private async runSingleSearch(p: Principal, q: SearchInput, startedAt = performance.now()): Promise<SearchResult> {
     const caps = await this.getSchemaCaps();
+
+    // B3: Query rewriting + time-intent parsing
+    const rewrite = q.recentTurns?.length ? rewriteQuery(q.query, q.recentTurns) : null;
+    const effectiveQuery = rewrite?.changed ? rewrite.rewrittenQuery : q.query;
+    const timeIntent =
+      q.asOf === undefined && q.timeRange === undefined ? parseTimeIntent(effectiveQuery, new Date()) : null;
+    const effectiveQ: SearchInput = {
+      ...q,
+      query: effectiveQuery,
+      ...(timeIntent?.asOf ? { asOf: timeIntent.asOf } : {}),
+      ...(timeIntent?.timeRange ? { timeRange: timeIntent.timeRange } : {}),
+    };
 
     let vector: string | null = null;
     let degraded = false;
     try {
-      const [v] = await this.embedder.embed([q.query], {
+      const [v] = await this.embedder.embed([effectiveQ.query], {
         kind: "query",
         signal: AbortSignal.timeout(this.queryTimeoutMs),
       });
@@ -613,10 +812,66 @@ export class MemoryStore {
       this.log.warn({ err: (err as Error).message }, "query embedding failed; keyword-only search");
     }
 
-    const candidatesLimit = Math.min(200, Math.max(30, q.limit * 5));
-    const maxDistance = q.minSimilarity === undefined ? 2 : 1 - q.minSimilarity;
+    // A4: Resolve entities mentioned in the query (or explicit entityIds)
+    const entityLinkedIds = new Set<string>();
+    if (effectiveQ.entityIds?.length) {
+      try {
+        const res = await this.pool.query<{ memory_id: string }>(
+          "SELECT DISTINCT memory_id FROM memory_entities WHERE tenant_id = $1 AND entity_id = ANY($2::uuid[])",
+          [p.tenantId, effectiveQ.entityIds],
+        );
+        for (const r of res.rows) entityLinkedIds.add(String(r.memory_id));
+      } catch {
+        // ignore if memory_entities absent
+      }
+    }
+    if (this.entityService && caps.entities) {
+      try {
+        const resolved = await this.entityService.resolveQueryEntityIds(p, effectiveQ.namespace, effectiveQ.query);
+        for (const mid of resolved.memoryIds) entityLinkedIds.add(mid);
+      } catch (err) {
+        this.log.warn({ err: (err as Error).message }, "entity query resolution failed");
+      }
+    }
+
+    const candidatesLimit = Math.min(200, Math.max(30, effectiveQ.limit * 5));
+    const maxDistance = effectiveQ.minSimilarity === undefined ? 2 : 1 - effectiveQ.minSimilarity;
     const iterative = vector ? await this.supportsIterativeScan() : false;
-    const { extraWhereSql, extraParams } = buildFilterPredicates(q, caps, 7);
+
+    const requestedScopes = (effectiveQ.scopes ?? [])
+      .map((s) => {
+        const idx = s.indexOf(":");
+        if (idx <= 0) return null;
+        const scopeType = s.slice(0, idx);
+        const scopeId = s.slice(idx + 1);
+        if (
+          scopeType === "user" ||
+          scopeType === "session" ||
+          scopeType === "agent" ||
+          scopeType === "org" ||
+          scopeType === "shared"
+        ) {
+          return { scopeType, scopeId };
+        }
+        return null;
+      })
+      .filter((x): x is { scopeType: "user" | "session" | "agent" | "org" | "shared"; scopeId: string } => x !== null);
+
+    const filterBuilt = buildFilterPredicates(effectiveQ, caps, 7);
+    let extraWhereSql = filterBuilt.extraWhereSql;
+    const extraParams = [...filterBuilt.extraParams];
+    if (this.scopeAuthorizer && caps.scopeGrants && caps.userId && caps.sessionId && caps.agentId) {
+      const scopeSql = this.scopeAuthorizer.buildScopeSqlFilter(p, {
+        alias: "m",
+        startParamIndex: 7 + extraParams.length,
+        requiredPermission: "read",
+        ...(requestedScopes.length > 0 ? { requestedScopes } : {}),
+      });
+      if (scopeSql.sql) {
+        extraWhereSql = `${extraWhereSql}\n${scopeSql.sql}`;
+        extraParams.push(...scopeSql.params);
+      }
+    }
 
     const { vecRows, bm25Res, memoryRows } = await this.runTx(p.tenantId, async (c) => {
       let vecHits: Array<{ id: string; dist: number }> = [];
@@ -638,7 +893,7 @@ export class MemoryStore {
                 LIMIT $4
              ) v
             WHERE dist <= $6`,
-          [p.tenantId, q.namespace, vector, candidatesLimit, this.embedder.model, maxDistance, ...extraParams],
+          [p.tenantId, effectiveQ.namespace, vector, candidatesLimit, this.embedder.model, maxDistance, ...extraParams],
         );
         vecHits = vr.rows.map((r: Row) => ({ id: String(r.id), dist: Number(r.dist) }));
       }
@@ -647,15 +902,14 @@ export class MemoryStore {
       if (caps.bm25Tables && caps.docLen) {
         bm25Out = await this.bm25.search(c, {
           tenantId: p.tenantId,
-          namespace: q.namespace,
-          query: q.query,
+          namespace: effectiveQ.namespace,
+          query: effectiveQ.query,
           limit: candidatesLimit,
           extraWhereSql,
           extraParams,
         });
       } else {
-        // Fallback if migration 003 has not been applied yet.
-        const terms = [...new Set((q.query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).slice(0, 32))];
+        const terms = [...new Set((effectiveQ.query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).slice(0, 32))];
         const tsquery = terms.join(" | ");
         if (!tsquery) {
           bm25Out = { hits: [], queryTermCount: 0, sumQueryIdf: 0 };
@@ -668,7 +922,7 @@ export class MemoryStore {
                 ${extraWhereSql.replaceAll(/\$([0-9]+)/g, (_, n) => `$${Number(n) - 2}`)}
               ORDER BY rank DESC
               LIMIT $4`,
-            [p.tenantId, q.namespace, tsquery, candidatesLimit, ...extraParams],
+            [p.tenantId, effectiveQ.namespace, tsquery, candidatesLimit, ...extraParams],
           );
           bm25Out = {
             hits: fr.rows.map((r: Row) => ({
@@ -711,6 +965,7 @@ export class MemoryStore {
         similarity: sim === undefined ? null : sim,
         bm25Raw: b ? b.score : null,
         bm25MatchedTerms: b ? b.matchedTerms : 0,
+        ...(entityLinkedIds.has(id) ? { entityBoost: 1 } : {}),
       };
     });
 
@@ -720,40 +975,112 @@ export class MemoryStore {
     const out = scoreAndRankCandidates(
       candidates,
       {
-        query: q.query,
-        asOf: q.asOf,
-        timeRange: q.timeRange,
-        filters: q.filters,
+        query: effectiveQ.query,
+        asOf: effectiveQ.asOf,
+        timeRange: effectiveQ.timeRange,
+        filters: effectiveQ.filters,
         vectorAvailable: Boolean(vector),
         bm25QueryTermCount: bm25Res.queryTermCount,
         bm25SumQueryIdf: bm25Res.sumQueryIdf,
         maxSimilarity,
         maxBm25Raw,
         nowMs: Date.now(),
-        queryHints: extractQueryHints(q.query),
+        queryHints: extractQueryHints(effectiveQ.query),
+        hasEntityBoost: entityLinkedIds.size > 0,
       },
       {
-        limit: q.limit,
-        weights: q.weights,
-        abstentionThreshold: q.abstentionThreshold,
-        explain: q.explain,
-        assembleContext: q.assembleContext,
-        tokenBudget: q.tokenBudget,
+        limit: effectiveQ.rerank && this.reranker ? Math.max(effectiveQ.limit, 50) : effectiveQ.limit,
+        weights: effectiveQ.weights,
+        abstentionThreshold: effectiveQ.abstentionThreshold,
+        explain: effectiveQ.explain,
+        assembleContext: effectiveQ.assembleContext,
+        tokenBudget: effectiveQ.tokenBudget,
         signals: this.signals,
       },
     );
 
+    let finalHits = out.hits;
+    let reranked = false;
+    let rerankModel: string | undefined;
+    let rerankResp: RerankResponse | undefined;
+    if (effectiveQ.rerank && this.reranker && finalHits.length > 0) {
+      rerankResp = await this.reranker.rerank(
+        effectiveQ.query,
+        finalHits.map((h) => ({
+          id: h.memory.id ?? h.memory.key,
+          text: h.memory.text,
+          revision: h.memory.revision,
+          baseScore: h.score,
+          validFrom: h.memory.validFrom ?? null,
+          updatedAt: h.memory.updatedAt,
+          createdAt: h.memory.createdAt,
+        })),
+        { topK: effectiveQ.limit },
+      );
+      if (!rerankResp.degraded) {
+        reranked = true;
+        rerankModel = rerankResp.model;
+        finalHits = rerankResp.results.slice(0, effectiveQ.limit).map((r, rankIdx) => {
+          const hit = finalHits[r.index]!;
+          return {
+            ...hit,
+            rerankScore: r.score,
+            ...(hit.explain
+              ? {
+                  explain: {
+                    ...hit.explain,
+                    rerankScore: r.score,
+                    rerankRank: rankIdx + 1,
+                  },
+                }
+              : {}),
+          };
+        });
+      }
+    } else {
+      finalHits = finalHits.slice(0, effectiveQ.limit);
+    }
+
+    if (effectiveQ.explain && this.explainService) {
+      const explained = this.explainService.formatHits(finalHits, { rerankResults: rerankResp });
+      finalHits = finalHits.map((h, i) => ({
+        ...h,
+        explain: {
+          bm25Raw: explained[i]!.bm25Raw,
+          bm25MatchedTerms: explained[i]!.bm25MatchedTerms,
+          signals: explained[i]!.signals,
+          weightsUsed: explained[i]!.weightsUsed,
+          signalContributions: explained[i]!.signalContributions,
+          whyIncluded: explained[i]!.whyIncluded,
+          ...(explained[i]!.rerankScore !== undefined
+            ? { rerankScore: explained[i]!.rerankScore, rerankRank: explained[i]!.rerankRank }
+            : {}),
+        },
+      }));
+    }
+
     if (this.metrics?.observeSearchLatency) {
-      this.metrics.observeSearchLatency(performance.now() - t0, degraded ? "degraded" : "ok");
+      this.metrics.observeSearchLatency(performance.now() - startedAt, degraded ? "degraded" : "ok");
     }
 
     return {
-      hits: out.hits,
+      hits: finalHits,
       degraded,
       confidence: out.confidence,
       abstained: out.abstained,
       ...(out.abstentionReason ? { abstentionReason: out.abstentionReason } : {}),
       ...(out.context ? { context: out.context } : {}),
+      ...(rewrite?.changed ? { rewrittenQuery: rewrite.rewrittenQuery } : {}),
+      ...(reranked ? { reranked: true, rerankModel } : {}),
+      ...(timeIntent?.matchedExpression
+        ? {
+            parsedTimeIntent: {
+              ...(timeIntent.asOf ? { asOf: timeIntent.asOf } : {}),
+              ...(timeIntent.timeRange ? { timeRange: timeIntent.timeRange } : {}),
+              matchedExpression: timeIntent.matchedExpression,
+            },
+          }
+        : {}),
     };
   }
 
