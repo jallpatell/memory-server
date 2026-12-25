@@ -1,0 +1,14 @@
+apiVersion: v2
+name: memory-server
+description: Self-hosted bitemporal hybrid-retrieval memory server (API + background embed/extract worker)
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
+keywords:
+  - memory
+  - ai
+  - rag
+  - pgvector
+  - mcp
+maintainers:
+  - name: Memory Server Team

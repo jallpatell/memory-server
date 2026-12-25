@@ -1,0 +1,154 @@
+groups:
+  - name: memory-server-slo-burn-rates
+    rules:
+      # SLO: 99.9% availability (0.1% 5xx error budget over 30d) — REL-02 & REL-05
+      - alert: MemoryServerSLOBurnRateFast
+        expr: |
+          (
+            sum(rate(memory_http_requests_total{status=~"5.."}[5m]))
+            / clamp_min(sum(rate(memory_http_requests_total[5m])), 1e-9) > (14.4 * 0.001)
+          )
+          and
+          (
+            sum(rate(memory_http_requests_total{status=~"5.."}[1h]))
+            / clamp_min(sum(rate(memory_http_requests_total[1h])), 1e-9) > (14.4 * 0.001)
+          )
+        for: 2m
+        labels:
+          severity: critical
+          service: memory-server
+          kpi: REL-02,REL-05
+        annotations:
+          summary: "Memory Server fast SLO error-budget burn (14.4x)"
+          description: "5xx error rate exceeds 1.44% over both 5m and 1h windows; 30-day 99.9% error budget will exhaust in <2 days."
+          runbook_url: "docs/INCIDENT_RUNBOOK.md#sev-1-5xx-error-budget-burn"
+
+      - alert: MemoryServerSLOBurnRateSlow
+        expr: |
+          (
+            sum(rate(memory_http_requests_total{status=~"5.."}[30m]))
+            / clamp_min(sum(rate(memory_http_requests_total[30m])), 1e-9) > (6 * 0.001)
+          )
+          and
+          (
+            sum(rate(memory_http_requests_total{status=~"5.."}[6h]))
+            / clamp_min(sum(rate(memory_http_requests_total[6h])), 1e-9) > (6 * 0.001)
+          )
+        for: 15m
+        labels:
+          severity: warning
+          service: memory-server
+          kpi: REL-02,REL-05
+        annotations:
+          summary: "Memory Server slow SLO error-budget burn (6x)"
+          description: "5xx error rate exceeds 0.6% over 30m and 6h windows."
+          runbook_url: "docs/INCIDENT_RUNBOOK.md#sev-1-5xx-error-budget-burn"
+
+  - name: memory-server-latency-and-queue
+    rules:
+      # LAT-01: Write acknowledgment p95 <= 100 ms
+      - alert: MemoryServerWriteLatencyHigh
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(memory_http_request_duration_seconds_bucket{method="POST",route=~"/v1/memories|/v1/conversations/messages"}[5m]))
+          ) > 0.100
+        for: 5m
+        labels:
+          severity: warning
+          service: memory-server
+          kpi: LAT-01
+        annotations:
+          summary: "Write acknowledgment p95 > 100ms (LAT-01)"
+          description: "POST /v1/memories or /v1/conversations/messages p95 latency is {{ $value | humanizeDuration }} (target <= 100ms)."
+          runbook_url: "docs/INCIDENT_RUNBOOK.md#high-write-or-search-latency"
+
+      # LAT-06 / LAT-07: Search p95 <= 300 ms cached / <= 600 ms hosted embed
+      - alert: MemoryServerSearchLatencyHigh
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(memory_search_duration_seconds_bucket[5m]))
+          ) > 0.600
+        for: 5m
+        labels:
+          severity: critical
+          service: memory-server
+          kpi: LAT-07
+        annotations:
+          summary: "Search p95 latency > 600ms (LAT-07)"
+          description: "Search p95 latency is {{ $value | humanizeDuration }} (target <= 600ms with hosted embedding, <= 300ms cached)."
+          runbook_url: "docs/INCIDENT_RUNBOOK.md#high-write-or-search-latency"
+
+      # REL-01: Queue age <= 30,000 ms (30s)
+      - alert: MemoryServerQueueLagHigh
+        expr: max by (queue) (memory_job_queue_age_seconds) > 30
+        for: 5m
+        labels:
+          severity: warning
+          service: memory-server
+          kpi: REL-01
+        annotations:
+          summary: "Background job queue lag > 30s on {{ $labels.queue }} (REL-01)"
+          description: "Oldest queued job in {{ $labels.queue }} has waited {{ $value | printf \"%.1f\" }}s (target <= 30s)."
+          runbook_url: "docs/INCIDENT_RUNBOOK.md#worker-queue-lag-and-dead-jobs"
+
+      # REL-06: Dead jobs == 0
+      - alert: MemoryServerDeadJobsPresent
+        expr: sum by (queue) (memory_job_queue_depth{status="dead"}) > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: memory-server
+          kpi: REL-06
+        annotations:
+          summary: "Dead-letter jobs present in queue {{ $labels.queue }} (REL-06)"
+          description: "{{ $value }} dead jobs require inspection and replay."
+          runbook_url: "docs/INCIDENT_RUNBOOK.md#worker-queue-lag-and-dead-jobs"
+
+      # LAT-03: Embedding job latency p95 > 5s
+      - alert: MemoryServerEmbedLatencyHigh
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (provider, le) (rate(memory_embed_duration_seconds_bucket[5m]))
+          ) > 5.0
+        for: 5m
+        labels:
+          severity: warning
+          service: memory-server
+          kpi: LAT-03
+        annotations:
+          summary: "Embedding batch p95 > 5s for {{ $labels.provider }} (LAT-03)"
+          description: "Upstream embedding latency is {{ $value | humanizeDuration }}."
+          runbook_url: "docs/INCIDENT_RUNBOOK.md#upstream-provider-outage"
+
+      # LAT-04: Extraction job latency p95 > 30s
+      - alert: MemoryServerExtractLatencyHigh
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(memory_extract_duration_seconds_bucket[10m]))
+          ) > 30.0
+        for: 10m
+        labels:
+          severity: warning
+          service: memory-server
+          kpi: LAT-04
+        annotations:
+          summary: "Extraction p95 > 30s (LAT-04)"
+          description: "LLM extraction batch p95 latency is {{ $value | humanizeDuration }}."
+          runbook_url: "docs/INCIDENT_RUNBOOK.md#upstream-provider-outage"
+
+      # Availability scrape check
+      - alert: MemoryServerInstanceDown
+        expr: up{job="memory-server"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: memory-server
+          kpi: REL-02
+        annotations:
+          summary: "Memory Server instance {{ $labels.instance }} is down"
+          description: "Prometheus cannot scrape /metrics from {{ $labels.instance }}."
+          runbook_url: "docs/INCIDENT_RUNBOOK.md#database-or-instance-unavailable"
